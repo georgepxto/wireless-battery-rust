@@ -109,3 +109,30 @@ pub fn poll_redragon_evision(ctx: &mut Ctx) {
     }
     ctx.add(s, vid, pid);
 }
+
+/// Thunderobot ML903 no receptor NearLink (369B:0024): FFA0:0002, pedido A0 02 (64 bytes),
+/// resposta A1 02 .. com 02 25 nos bytes 20-21 e o nivel no 22. Testado pelo krisgfx9 (f12bb47).
+pub fn poll_ml903(ctx: &mut Ctx) {
+    let (vid, pid) = (0x369B, 0x0024);
+    if ctx.is_claimed(vid, pid) {
+        return;
+    }
+    let colls = ctx.find(vid, pid, |c| c.usage_page() == 0xFFA0 && c.usage() == 0x0002 && c.input_len() == 64 && c.output_len() == 64);
+    let Some(c) = colls.first() else { return };
+    let mut s = Status::new("thunderobot:ml903:nearlink", "Thunderobot ML903", Kind::Mouse);
+    s.asleep = true;
+    if let Some(d) = ctx.open(c) {
+        d.flush();
+        let mut req = [0u8; 64];
+        req[0] = 0xA0;
+        req[1] = 0x02;
+        if d.write(&req).is_ok() {
+            let got = super::read_until(&d, 1000, |r| (r.len() >= 23 && r[0] == 0xA1 && r[1] == 0x02 && r[20] == 0x02 && r[21] == 0x25 && r[22] <= 100).then_some(r[22]));
+            if let Some(p) = got {
+                s.percent = p as i32;
+                s.asleep = false;
+            }
+        }
+    }
+    ctx.add(s, vid, pid);
+}

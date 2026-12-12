@@ -67,7 +67,7 @@ pub unsafe fn render(entries: &[Entry], dpi: u32, light: bool, now: u64, sink: i
     let p = palette(light);
     let (pad, width) = (s(16), s(344));
     let plot_w = width - 2 * pad;
-    let (name_h, detail_h, plot_h, axis_h, gap) = (s(20), s(18), s(64), s(16), s(14));
+    let (name_h, detail_h, plot_h, axis_h, gap) = (s(20), s(18), s(52), s(16), s(12));
     let block = name_h + detail_h + s(8) + plot_h + axis_h;
     let header_h = s(30);
     let body = if entries.is_empty() { s(40) } else { entries.len() as i32 * block + (entries.len() as i32 - 1) * gap };
@@ -127,14 +127,24 @@ pub unsafe fn render(entries: &[Entry], dpi: u32, light: bool, now: u64, sink: i
         let mid = "12 h";
         text(dc, mid, pad + (plot_w - text_width(dc, mid)) / 2, axis_y, p.dim, false, width - pad);
         text(dc, "agora", width - pad, axis_y, p.dim, true, width - pad);
-        plots.push((RECT { left: pad, top, right: pad + plot_w, bottom: top + plot_h }, e));
+        let rect = RECT { left: pad, top, right: pad + plot_w, bottom: top + plot_h };
+        GdiFlush();
+        fill_rect(px, width, &rect, p.plot_bg);
+        plots.push((rect, e));
+        if e.samples.is_empty() {
+            SelectObject(dc, f_text);
+            let note = "Sem histórico ainda";
+            text(dc, note, pad + (plot_w - text_width(dc, note)) / 2, top + (plot_h - s(16)) / 2, p.dim, false, width - pad);
+        }
         y += block + gap;
     }
     GdiFlush();
 
     // Graficos direto nos pixels: o GDI nao suaviza linhas.
     for (r, e) in &plots {
-        fill_rect(px, width, r, p.plot_bg);
+        if e.samples.is_empty() {
+            continue;
+        }
         let gy = r.top + (r.bottom - r.top) / 2; // linha dos 50%
         fill_rect(px, width, &RECT { left: r.left, top: gy, right: r.right, bottom: gy + s(1).max(1) }, p.grid);
         let accent = e.accent.unwrap_or(p.line);
@@ -209,18 +219,26 @@ fn plot(px: &mut [u32], width: i32, r: &RECT, samples: &[Sample], now: u64, line
         }
     }
 
-    // Area: para cada coluna, do ponto mais alto do trecho horizontal ate o fundo.
+    // Area: o topo de cada coluna vem do trecho horizontal que passa por ela.
+    let cols = (r.right - r.left).max(0) as usize;
+    let mut top: Vec<Option<f32>> = vec![None; cols];
     for &(a, b, _) in &segs {
         if (a.1 - b.1).abs() > 0.01 {
-            continue; // trecho vertical: as colunas ja sao cobertas pelos horizontais
+            continue; // trecho vertical
         }
-        let (x0, x1) = (a.0.min(b.0).round() as i32, a.0.max(b.0).round() as i32);
-        for x in x0..=x1.min(r.right - 1) {
-            for y in (a.1.round() as i32)..r.bottom {
-                let i = (y * width + x) as usize;
-                if i < px.len() {
-                    px[i] = blend(px[i], line, 0.16);
-                }
+        let x0 = (a.0.min(b.0).floor() as i32 - r.left).max(0) as usize;
+        let x1 = ((a.0.max(b.0).ceil() as i32 - r.left).max(0) as usize).min(cols.saturating_sub(1));
+        for t in top.iter_mut().take(x1 + 1).skip(x0) {
+            *t = Some(t.map_or(a.1, |v: f32| v.min(a.1)));
+        }
+    }
+    for (i, t) in top.iter().enumerate() {
+        let Some(y0) = *t else { continue };
+        let x = r.left + i as i32;
+        for y in (y0.round() as i32).max(r.top)..r.bottom {
+            let k = (y * width + x) as usize;
+            if k < px.len() {
+                px[k] = blend(px[k], line, 0.16);
             }
         }
     }

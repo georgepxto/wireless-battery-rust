@@ -12,7 +12,7 @@
 //! HeyOkay/HaloBattery e Klegus/mchose-macos). Os teclados sao consultados com intervalo longo para
 //! nao acordar um teclado ocioso.
 
-use super::{clamp100, hex4, sleep_ms, Ctx, Deadline, Status};
+use super::{clamp100, hex4, read_until, sleep_ms, Ctx, Deadline, Status};
 use crate::device::Kind;
 use crate::hid::{DeviceInfo, HidDevice};
 use std::collections::HashMap;
@@ -263,18 +263,29 @@ fn query_glw(d: &HidDevice) -> Option<(i32, bool)> {
 /// (quando perguntou, ultima leitura): o receptor e consultado no maximo a cada 10 min.
 type Level = Option<(i32, bool)>;
 
-static GLW: Mutex<(Option<Instant>, Level)> = Mutex::new((None, None));
+/// Um estado por teclado: 3033 e o Mix 87-III (300D, mesmo frame GLW, nao testado no aparelho).
+static GLW: Mutex<[(Option<Instant>, Level); 2]> = Mutex::new([(None, None), (None, None)]);
+const GLW_TARGETS: [(u16, &str); 2] = [(0x3033, "MCHOSE keyboard"), (0x300D, "MCHOSE Mix 87-III")];
 
 pub fn poll_keyboard(ctx: &mut Ctx) {
-    let pid = 0x3033;
+    for (i, (pid, fallback)) in GLW_TARGETS.into_iter().enumerate() {
+        poll_glw(ctx, i, pid, fallback);
+    }
+}
+
+fn poll_glw(ctx: &mut Ctx, slot: usize, pid: u16, fallback: &str) {
     if ctx.is_claimed(VID, pid) {
         return;
     }
     let cs = ctx.find(VID, pid, |c| {
         c.input_len() == 65 && c.output_len() == 65 && ((c.usage_page() == 0x0001 && c.usage() == 0) || (c.usage_page() == 0xFF31 && c.usage() == 0x0074))
     });
-    let Some(first) = cs.first() else { return };
-    let mut g = GLW.lock().unwrap();
+    let mut all = GLW.lock().unwrap();
+    let g = &mut all[slot];
+    let Some(first) = cs.first() else {
+        *g = (None, None); // desplugado: pergunta logo quando voltar
+        return;
+    };
     let ask = g.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(600));
     let mut reading = None;
     if ask {
@@ -290,7 +301,7 @@ pub fn poll_keyboard(ctx: &mut Ctx) {
     if reading.is_some() {
         g.1 = reading;
     }
-    let mut s = Status::new("mchose:3837:3033", strip_24g(first.product_string().filter(|n| !n.is_empty()).unwrap_or("MCHOSE keyboard")), Kind::Keyboard);
+    let mut s = Status::new(format!("mchose:3837:{}", hex4(pid)), strip_24g(first.product_string().filter(|n| !n.is_empty()).unwrap_or(fallback)), Kind::Keyboard);
     match reading {
         Some((p, chg)) => {
             s.percent = clamp100(p);
@@ -299,6 +310,49 @@ pub fn poll_keyboard(ctx: &mut Ctx) {
         None => s.asleep = true,
     }
     ctx.add(s, VID, pid);
+}
+
+// ---- V9 Turbo / Turbo+ / Turbo Headset (perfil "bare" do M HUB) ---------------------------------
+
+/// Pedido [55][65][01], resposta [55][65][nivel][estado]: 2 descarregando, 3 carregando,
+/// 4 cheio, 26 desligado/dormindo. Colecoes FF90:0001 e FF82:0001 (64 bytes).
+/// Do M HUB web (audio.v9Turbo.readBattery); testado pelo krisgfx9 num V9 Turbo+.
+pub fn poll_v9_turbo(ctx: &mut Ctx) {
+    for pid in [0x600A, 0x6009, 0x600D] {
+        if ctx.is_claimed(VID, pid) {
+            continue;
+        }
+        let colls = ctx.find(VID, pid, |c| matches!(c.usage_page(), 0xFF90 | 0xFF82) && c.usage() == 1 && c.output_len() >= 64 && c.input_len() >= 64);
+        for c in colls {
+            let Some(d) = ctx.open(&c) else { continue };
+            d.flush();
+            if d.write(&[0x55, 0x65, 0x01]).is_err() {
+                continue;
+            }
+            let reply = read_until(&d, 1000, |r| {
+                if r.len() < 4 || r[0] != 0x55 || r[1] != 0x65 {
+                    return None;
+                }
+                if r[3] == 26 {
+                    return Some(Reply::Off);
+                }
+                (r[2] <= 100).then_some(Reply::Level(r[2] as i32, r[3] == 3))
+            });
+            let Some(reply) = reply else { continue };
+            let fallback = if pid == 0x600A { "MCHOSE V9 Turbo+" } else { "MCHOSE V9 Turbo" };
+            let name = c.product_string().filter(|n| !n.is_empty()).unwrap_or(fallback);
+            let mut s = Status::new(format!("mchose:{}", hex4(pid)), name, Kind::Headset);
+            match reply {
+                Reply::Off => s.asleep = true,
+                Reply::Level(p, chg) => {
+                    s.percent = p;
+                    s.charging = chg;
+                }
+            }
+            ctx.add(s, VID, pid);
+            break;
+        }
+    }
 }
 
 // ---- A5 Pro / A5 Pro Max (VID 2023) -------------------------------------------------------------

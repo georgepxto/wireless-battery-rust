@@ -8,6 +8,8 @@
 //!    (6013 = dongle 2.4G, 6012 = controle no cabo). Na base de carga o radio desliga e o dongle
 //!    muda de 310B para 6013: o ultimo nivel fica visivel como "dormindo". (MiguelSanzBr/8bitdo-ultimate2-linux)
 //!
+//! 3. Teclado Retro 87 (receptor 202E, cabo 2028), ver poll_keyboards.
+//!
 //! Portado de krisgfx9/Wireless-Device-Battery-Monitor (GPL-3.0), eightbitdo.cpp.
 
 use super::{hex4, Ctx, Deadline, Status};
@@ -22,7 +24,7 @@ const DONGLE_24G_IDLE: u16 = 0x3109;
 /// (pid, nome, precisa do feature 06 antes de ler)
 const MODELS: &[(u16, &str, bool)] = &[
     (0x310B, "8BitDo Ultimate 2 Wireless", false),
-    (0x6012, "8BitDo Ultimate 2", false),
+    (0x6012, "8BitDo Ultimate 2 Wireless", false),
     (0x6013, "8BitDo Ultimate 2 Wireless", false),
     (0x202F, "8BitDo Ultimate 3-mode", false),
     (0x202E, "8BitDo Ultimate 3-mode", false),
@@ -90,6 +92,26 @@ fn vendor(ctx: &Ctx, c: &DeviceInfo) -> Option<Status> {
     let ult2 = is_ultimate2(pid);
     let mut s = Status::new(key(pid), name(c), Kind::Gamepad);
     let last = LAST_ULTIMATE2.load(Ordering::Relaxed);
+    // No cabo primeiro: ali o nivel tambem vem pela consulta 21 (krisgfx9 e129e35).
+    let internal = query(&d, &[0x81, 0x04, 0x00, 0x01], 0x00, 0x01).filter(|r| r.len() >= 24).map(|r| u16::from_le_bytes([r[22], r[23]]));
+    let is_dongle = internal.is_some_and(|i| i == DONGLE || i == DONGLE_24G_IDLE);
+    if internal.is_some() && !is_dongle {
+        s.charging = true;
+        if let Some(r) = query(&d, &[0x81, 0x04, 0x21, 0x01, 0x00, 0x00, 0x06], 0x21, 0x01) {
+            let pct = (r[18] & 0x7F) as i32;
+            if (1..=100).contains(&pct) {
+                s.percent = pct;
+                if ult2 {
+                    LAST_ULTIMATE2.store(pct, Ordering::Relaxed);
+                }
+                return Some(s);
+            }
+        }
+        if ult2 && last >= 0 {
+            s.percent = last;
+        }
+        return Some(s);
+    }
     let linked = query(&d, &[0x81, 0x04, 0x20, 0x01], 0x20, 0x01).map(|r| r[18] != 0);
     if linked != Some(false) {
         if let Some(r) = query(&d, &[0x81, 0x04, 0x21, 0x01, 0x00, 0x00, 0x06], 0x21, 0x01) {
@@ -112,18 +134,7 @@ fn vendor(ctx: &Ctx, c: &DeviceInfo) -> Option<Status> {
         }
         s
     };
-    if let Some(r) = query(&d, &[0x81, 0x04, 0x00, 0x01], 0x00, 0x01).filter(|r| r.len() >= 24) {
-        let internal = u16::from_le_bytes([r[22], r[23]]);
-        if internal != DONGLE && internal != DONGLE_24G_IDLE {
-            s.charging = true; // no cabo
-            if ult2 && last >= 0 {
-                s.percent = last;
-            }
-            return Some(s);
-        }
-        return Some(idle(s));
-    }
-    if pid == DONGLE || pid == DONGLE_24G_IDLE {
+    if is_dongle || pid == DONGLE || pid == DONGLE_24G_IDLE {
         return Some(idle(s));
     }
     None
@@ -156,7 +167,68 @@ fn dinput(ctx: &Ctx, c: &DeviceInfo) -> Option<Status> {
     None
 }
 
+/// Retro 87 Mechanical Keyboard X: receptor 202E (o mesmo PID do Ultimate 3-mode, separado pela
+/// colecao de teclado) e cabo 2028. FFA0:0001, [81 04 0B] -> [10] = 1 ligado ao receptor;
+/// [81 04 0A] -> [10] = %; [02 04 C0] = indisponivel. Do trafego do Ultimate Software V2 (krisgfx9).
+fn keyboard_query(d: &HidDevice, cmd: u8) -> Option<Result<Vec<u8>, ()>> {
+    d.flush();
+    d.write(&[0x81, 0x04, cmd]).ok()?;
+    let end = Deadline::in_ms(300);
+    while !end.expired() {
+        let r = d.read(end.left().max(1)).filter(|r| r.len() >= 3)?;
+        if r[0] != 0x02 || r[1] != 0x04 {
+            continue;
+        }
+        if r[2] == 0xC0 {
+            return Some(Err(()));
+        }
+        if r.len() >= 11 && r[2] == 0x03 && r[3] == cmd {
+            return Some(Ok(r));
+        }
+    }
+    None
+}
+
+fn poll_keyboards(ctx: &mut Ctx) {
+    for (pid, cable) in [(0x2028u16, true), (0x202E, false)] {
+        if ctx.is_claimed(VID, pid) {
+            continue;
+        }
+        let has = |u: u16| ctx.api.device_list().any(|c| c.vendor_id() == VID && c.product_id() == pid && c.usage_page() == 1 && c.usage() == u);
+        if !has(0x06) || has(0x04) || has(0x05) {
+            continue; // sem colecao de teclado, ou e o controle
+        }
+        for c in ctx.find(VID, pid, |c| c.usage_page() == 0xFFA0 && c.usage() == 1 && c.input_len() >= 64 && c.output_len() >= 64) {
+            let Some(d) = ctx.open(&c) else { continue };
+            if !cable {
+                match keyboard_query(&d, 0x0B) {
+                    Some(Err(())) => {
+                        ctx.claim(VID, pid); // teclado desligado ou no cabo
+                        break;
+                    }
+                    Some(Ok(r)) if r[10] == 0 => {
+                        ctx.claim(VID, pid);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(Ok(r)) = keyboard_query(&d, 0x0A) else { continue };
+            if r[10] > 100 {
+                continue;
+            }
+            let mut s = Status::new("8bitdo:retro87", "8BitDo Retro 87 Keyboard", Kind::Keyboard);
+            s.percent = r[10] as i32;
+            s.charging = cable && r[10] < 100;
+            ctx.add(s, VID, pid);
+            break;
+        }
+    }
+}
+
 pub fn poll(ctx: &mut Ctx) {
+    // Teclados primeiro: o receptor do Retro 87 divide o 202E com o Ultimate 3-mode.
+    poll_keyboards(ctx);
     for (vid, pid) in ctx.products(VID) {
         for c in ctx.find(vid, pid, |c| matches!(c.usage_page(), 0xFF7A | 0xFFA0) && c.usage() == 1 && c.input_len() >= 64 && c.output_len() >= 64) {
             if let Some(s) = vendor(ctx, &c) {

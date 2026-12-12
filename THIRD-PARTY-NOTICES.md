@@ -7,6 +7,9 @@ Os leitores em `src/drivers/` são portados dos drivers em C++ desse projeto, e 
 `src/hid.rs` (report id, tamanhos dos reports, abertura só de feature) segue o `hid.cpp` dele.
 Por isso o projeto inteiro passou a ser distribuído sob a GPL-3.0; o texto completo está em
 [LICENSE](LICENSE). Cada arquivo de `src/drivers/` cita as fontes dos protocolos.
+Também seguem esse projeto as ideias do cartão de histórico com gráfico e estimativa de tempo
+(`src/history.rs`, `src/card.rs`), dos avisos em 20/10/5% e em 80% carregando, da pausa com o PC
+ocioso e do ritmo de consultas dos receptores Razer Barracuda X e HyperX Cloud Stinger 2.
 
 ## renanleonel/windows-taskbar-battery (MIT)
 https://github.com/renanleonel/windows-taskbar-battery

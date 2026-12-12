@@ -25,6 +25,11 @@ enum Rz {
 }
 
 fn command(d: &HidDevice, pid: u16, tid: u8, cls: u8, id: u8, size: u8) -> Rz {
+    command_arg(d, pid, tid, cls, id, size, 0)
+}
+
+fn command_arg(d: &HidDevice, pid: u16, tid: u8, cls: u8, id: u8, size: u8, first_arg: u8) -> Rz {
+    let slot_query = cls == 0x00 && id == 0xBF;
     let mut rep = [0u8; 91];
     {
         let r = &mut rep[1..];
@@ -32,16 +37,18 @@ fn command(d: &HidDevice, pid: u16, tid: u8, cls: u8, id: u8, size: u8) -> Rz {
         r[5] = size;
         r[6] = cls;
         r[7] = id;
+        r[8] = first_arg;
         r[88] = r[2..88].iter().fold(0, |a, x| a ^ x);
     }
     let mut send = true;
     let mut res = Rz::NoReply;
-    for attempt in 0..8 {
+    for attempt in 0..(if slot_query { 4 } else { 8 }) {
         if send && d.send_feature_report(&rep).is_err() {
             return Rz::NoReply;
         }
         // Teclados sem fio precisam de ~5 ms; esperar demais deixa o Synapse trocar a resposta.
-        sleep_ms(if keyboard_tid(pid) != 0 { 5 } else if attempt == 0 { 15 } else { 40 });
+        // A lista de slots e local ao receptor.
+        sleep_ms(if slot_query || keyboard_tid(pid) != 0 { 5 } else if attempt == 0 { 15 } else { 40 });
         send = true;
         res = Rz::NoReply;
         let mut buf = [0u8; 91];
@@ -97,28 +104,70 @@ const MOUSE_PIDS: &[u16] = &[
     0x00DB, 0x00DE, 0x00DF, 0x00E0, 0x00E5, 0x00E6,
 ];
 
+/// Slots do receptor HyperSpeed Multi-Device (OpenRazer #1892): [ativo, PID alto, PID baixo] x2;
+/// o mouse usa o tid 1F e o teclado 9F. Slot vazio: segue o caminho normal de um aparelho.
+fn receiver_slots(d: &HidDevice, pid: u16) -> Option<[(u16, u8, bool); 2]> {
+    let Rz::Ok(a) = command_arg(d, pid, 0x1F, 0x00, 0xBF, 0x31, 0x10) else { return None };
+    if a[0] != 2 || a[1] > 1 || a[4] > 1 {
+        return None;
+    }
+    let m = u16::from_be_bytes([a[2], a[3]]);
+    let k = u16::from_be_bytes([a[5], a[6]]);
+    let valid = |p: u16| p != 0 && p != 0xFFFF;
+    (valid(m) && valid(k) && m != k).then_some([(m, 0x1F, a[1] == 1), (k, 0x9F, a[4] == 1)])
+}
+
+fn slot_name(ctx: &Ctx, pid: u16, kind: Kind) -> String {
+    if let Some(n) = ctx.find(0x1532, pid, |c| c.product_string().is_some_and(|n| !n.is_empty())).first().and_then(|c| c.product_string()) {
+        return clean_name(n);
+    }
+    match pid {
+        0x00A8 => "Razer Naga V2 Pro".into(),
+        0x00DF => "Razer Viper V3 Pro SE".into(),
+        0x0296 => "Razer DeathStalker V2 Pro Tenkeyless".into(),
+        0x02D5 => "Razer BlackWidow V4 Tenkeyless HyperSpeed".into(),
+        _ => format!("{} ({})", if kind == Kind::Mouse { "Razer Mouse" } else { "Razer Keyboard" }, hex4(pid)),
+    }
+}
+
+fn reading(s: &mut Status, d: &HidDevice, pid: u16, tid: u8, res: &Rz) {
+    match res {
+        Rz::Ok(args) => {
+            s.percent = clamp100((args[1] as i32 * 100 + 127) / 255);
+            if let Rz::Ok(ch) = command(d, pid, tid, 0x07, 0x84, 0x02) {
+                s.charging = ch[1] == 1;
+            }
+        }
+        _ => s.connected = false,
+    }
+}
+
+/// Cabo e receptor podem mostrar o mesmo aparelho: fica um so (mesma chave ou nome), e uma leitura
+/// valida vence a do receptor sem o mouse (krisgfx9 db0e7cb).
+fn add_reading(ctx: &mut Ctx, first: usize, s: Status, vid: u16, pid: u16) {
+    let name = s.name.clone();
+    let key = s.key.clone();
+    let pos = ctx.out[first..].iter().position(|o| o.id == key || o.name.as_deref().is_some_and(|n| n == name));
+    let Some(i) = pos.map(|i| i + first) else {
+        ctx.add(s, vid, pid);
+        return;
+    };
+    ctx.claim(vid, pid);
+    let live = s.connected && s.percent >= 0;
+    let obs = s.into_observation();
+    let o = &mut ctx.out[i];
+    match (&mut o.state, obs.state) {
+        (State::Off | State::Unreachable, new) if live => o.state = new,
+        (State::Battery { charging, .. }, State::Battery { charging: c, .. }) => *charging |= c,
+        _ => {}
+    }
+}
+
 pub fn poll(ctx: &mut Ctx) {
-    let mut seen: Vec<String> = Vec::new();
+    let first = ctx.out.len();
     for (vid, pid) in ctx.products(0x1532) {
         for c in ctx.find(vid, pid, |c| c.feature_len() == 91) {
             let Some(d) = ctx.open_feature_only(&c) else { continue };
-            let kt = keyboard_tid(pid);
-            let tids: &[u8] = if kt != 0 { &[kt] } else { &[0x1F, 0x3F, 0xFF, 0x08, 0x9F] };
-            let mut found = None;
-            let mut offline = false;
-            for &t in tids {
-                match command(&d, pid, t, 0x07, 0x80, 0x02) {
-                    Rz::Ok(args) => {
-                        found = Some((t, args));
-                        break;
-                    }
-                    Rz::Offline => offline = true, // pode ser "transaction id errado": continua
-                    _ => {}
-                }
-            }
-            if found.is_none() && !offline {
-                continue;
-            }
             let name = clean_name(c.product_string().unwrap_or(""));
             let kind = if KEYBOARD_PIDS.contains(&pid) {
                 Kind::Keyboard
@@ -130,30 +179,66 @@ pub fn poll(ctx: &mut Ctx) {
                     k => k,
                 }
             };
-            let mut s = Status::new(format!("razer:{}", hex4(pid)), name.clone(), kind);
-            match found {
-                None => s.connected = false,
-                Some((tid, args)) => {
-                    s.percent = clamp100((args[1] as i32 * 100 + 127) / 255);
-                    if let Rz::Ok(ch) = command(&d, pid, tid, 0x07, 0x84, 0x02) {
-                        s.charging = ch[1] == 1;
+
+            // Receptor com mouse e teclado ao mesmo tempo (krisgfx9 razer.cpp).
+            if matches!(kind, Kind::Mouse | Kind::Keyboard) {
+                if let Some(slots) = receiver_slots(&d, pid) {
+                    for (spid, tid, active) in slots {
+                        let res = if active { command(&d, pid, tid, 0x07, 0x80, 0x02) } else { Rz::Offline };
+                        if !matches!(res, Rz::Ok(_) | Rz::Offline) {
+                            continue;
+                        }
+                        let skind = if tid == 0x1F { Kind::Mouse } else { Kind::Keyboard };
+                        let mut s = Status::new(format!("razer:{}", hex4(spid)), slot_name(ctx, spid, skind), skind);
+                        reading(&mut s, &d, pid, tid, &res);
+                        add_reading(ctx, first, s, vid, pid);
                     }
+                    ctx.claim(vid, pid);
+                    break;
                 }
             }
-            // Cabo e receptor podem mostrar o mesmo aparelho: fica um so, e uma leitura valida vence a do
-            // receptor sem o mouse (krisgfx9 db0e7cb).
-            if !seen.contains(&name) {
-                seen.push(name);
-                ctx.add(s, vid, pid);
-            } else {
-                ctx.claim(vid, pid);
-                let live = s.connected && s.percent >= 0;
-                let obs = s.into_observation();
-                if let Some(o) = ctx.out.iter_mut().find(|o| o.name.as_deref() == Some(name.as_str())) {
-                    match (&mut o.state, obs.state) {
-                        (State::Off | State::Unreachable, new) if live => o.state = new,
-                        (State::Battery { charging, .. }, State::Battery { charging: c, .. }) => *charging |= c,
-                        _ => {}
+
+            let kt = keyboard_tid(pid);
+            let tids: &[u8] = if kt != 0 { &[kt] } else { &[0x1F, 0x3F, 0xFF, 0x08, 0x9F] };
+            let mut found = None;
+            let mut offline = false;
+            for &t in tids {
+                match command(&d, pid, t, 0x07, 0x80, 0x02) {
+                    Rz::Ok(args) => {
+                        found = Some((t, Rz::Ok(args)));
+                        break;
+                    }
+                    Rz::Offline => offline = true, // pode ser "transaction id errado": continua
+                    _ => {}
+                }
+            }
+            if found.is_none() && !offline {
+                continue;
+            }
+            // O Viper V2 Pro muda de PID entre o cabo (00A5) e o receptor (00A6): uma chave so.
+            let key = if matches!(pid, 0x00A5 | 0x00A6) { "razer:00A6".to_string() } else { format!("razer:{}", hex4(pid)) };
+            let mut s = Status::new(key, name, kind);
+            match &found {
+                None => s.connected = false,
+                Some((tid, res)) => reading(&mut s, &d, pid, *tid, res),
+            }
+            add_reading(ctx, first, s, vid, pid);
+
+            // Mouse pareado no receptor do teclado: so pergunta quando o mouse nao tem dongle proprio.
+            if kt == 0x9F {
+                let separate_mouse = ctx.api.device_list().any(|col| col.vendor_id() == 0x1532 && col.product_id() != pid && ctx.kind_from_collections(0x1532, col.product_id()) == Kind::Mouse);
+                if !separate_mouse {
+                    for mt in [0x1F, 0x3F] {
+                        match command(&d, pid, mt, 0x07, 0x80, 0x02) {
+                            Rz::Offline | Rz::NoReply => break,
+                            res @ Rz::Ok(_) => {
+                                let mut m = Status::new(format!("razer:{}:{:02X}", hex4(pid), mt), "Razer mouse", Kind::Mouse);
+                                reading(&mut m, &d, pid, mt, &res);
+                                add_reading(ctx, first, m, vid, pid);
+                                break;
+                            }
+                            _ => continue,
+                        }
                     }
                 }
             }

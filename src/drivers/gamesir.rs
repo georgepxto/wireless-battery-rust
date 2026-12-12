@@ -9,6 +9,11 @@
 //!   32 bytes, input 06 de 64): pedido 07 03 0A 01 -> [13] = 0..100, FF = carregando; [7..12] = MAC.
 //!   Receptor 103E / 1050, cabo 100E. (trafego do cliente da GameSir; confirmado no repo do krisgfx9)
 //!
+//! - Nova Vision (cabo 1141, sem fio 10BD) e T3XS (105A / 10BE): o mesmo 01 01, com [18] bit 7 =
+//!   carregando e os 7 bits de baixo = %. Cyclone 3 (10ED / 10EF) e N3S (10E8 / 10E9): FF7A, pedido
+//!   00 20 00 04 24 -> 20 00 23 ..: [21] = %, [22] = 1 no cabo / base. (krisgfx9 #2787)
+//! - G7 Pro 8K (cabo 10C5, receptor 10C6): o report 12 do Cyclone 2 em FFF0:0040, pedido 0F F2.
+//!
 //! Portado de krisgfx9/Wireless-Device-Battery-Monitor (GPL-3.0), gamesir.cpp.
 
 use super::{hex4, Ctx, Deadline, Status};
@@ -18,9 +23,11 @@ const VID: u16 = 0x3537;
 
 pub fn poll(ctx: &mut Ctx) {
     for (vid, pid) in ctx.products(VID) {
-        if matches!(pid, 0x1098 | 0x100F | 0x1040) {
+        if matches!(pid, 0x1098 | 0x100F | 0x1040) || nova_bit7(pid) {
             nova(ctx, vid, pid);
-        } else if pid == 0x100B {
+        } else if matches!(pid, 0x10ED | 0x10EF | 0x10E8 | 0x10E9) {
+            cyclone3(ctx, vid, pid);
+        } else if matches!(pid, 0x100B | 0x10C5 | 0x10C6) {
             cyclone2(ctx, vid, pid);
         }
     }
@@ -79,7 +86,30 @@ fn sapjoy(ctx: &mut Ctx) {
     }
 }
 
+fn nova_bit7(pid: u16) -> bool {
+    matches!(pid, 0x1141 | 0x10BD | 0x105A | 0x10BE)
+}
+
+fn cyclone3(ctx: &mut Ctx, vid: u16, pid: u16) {
+    for c in ctx.find(vid, pid, |c| c.usage_page() == 0xFF7A && c.output_len() >= 6 && c.input_len() >= 36) {
+        let Some(d) = ctx.open(&c) else { continue };
+        d.flush();
+        if d.write(&[0x00, 0x20, 0x00, 0x04, 0x24]).is_err() {
+            continue;
+        }
+        let got = super::read_until(&d, 800, |r| (r.len() >= 35 && r[0] == 0x20 && r[1] == 0x00 && r[2] == 0x23 && r[21] <= 100).then(|| (r[21], r[22] == 1)));
+        let Some((pct, charging)) = got else { continue };
+        let name = if matches!(pid, 0x10E8 | 0x10E9) { "GameSir N3S" } else { "GameSir Cyclone 3" };
+        let mut s = Status::new(format!("gamesir:{}", hex4(pid)), name, Kind::Gamepad);
+        s.percent = pct as i32;
+        s.charging = charging;
+        ctx.add(s, vid, pid);
+        break;
+    }
+}
+
 fn nova(ctx: &mut Ctx, vid: u16, pid: u16) {
+    let bit7 = nova_bit7(pid);
     for c in ctx.find(vid, pid, |c| c.usage_page() == 0xFF7A && c.output_len() >= 3) {
         let Some(d) = ctx.open(&c) else { continue };
         d.flush();
@@ -95,8 +125,26 @@ fn nova(ctx: &mut Ctx, vid: u16, pid: u16) {
                 break;
             }
         }
-        let Some(level) = level.filter(|l| *l <= 100 || *l == 0xFF) else { continue };
-        let mut s = Status::new(format!("gamesir:{}", hex4(pid)), "GameSir Nova", Kind::Gamepad);
+        let Some(raw) = level else { continue };
+        let name = match pid {
+            0x1141 | 0x10BD => "GameSir Nova Vision",
+            0x105A | 0x10BE => "GameSir T3XS",
+            _ => "GameSir Nova",
+        };
+        let mut s = Status::new(format!("gamesir:{}", hex4(pid)), name, Kind::Gamepad);
+        if bit7 {
+            if raw & 0x7F > 100 {
+                continue;
+            }
+            s.percent = (raw & 0x7F) as i32;
+            s.charging = raw & 0x80 != 0;
+            ctx.add(s, vid, pid);
+            break;
+        }
+        let level = raw;
+        if level > 100 && level != 0xFF {
+            continue;
+        }
         if level == 0xFF {
             s.charging = true; // fica sem porcentagem: o ultimo valor conhecido e mantido
         } else {
@@ -108,23 +156,25 @@ fn nova(ctx: &mut Ctx, vid: u16, pid: u16) {
 }
 
 fn cyclone2(ctx: &mut Ctx, vid: u16, pid: u16) {
+    let g7 = matches!(pid, 0x10C5 | 0x10C6);
     for c in ctx.find(vid, pid, |c| c.usage_page() == 0xFFF0 && c.usage() == 0x0040 && c.output_len() >= 3 && c.input_len() >= 37) {
         let Some(d) = ctx.open(&c) else { continue };
         d.flush();
-        if d.write(&[0x0F, 0x03]).is_err() {
+        if d.write(&[0x0F, if g7 { 0xF2 } else { 0x03 }]).is_err() {
             continue;
         }
         let end = Deadline::in_ms(1500);
         let mut got = None;
         while !end.expired() {
             let Some(r) = d.read(end.left().min(200)) else { continue };
-            if r.len() >= 37 && r[0] == 0x12 && r[36] <= 100 {
-                got = Some((r[36], r[35] == 1));
+            // Receptor do G7 sem controle pareado manda o report 12 so com zeros.
+            if r.len() >= 37 && r[0] == 0x12 && r[36] <= 100 && (!g7 || r[1..].iter().any(|b| *b != 0)) {
+                got = Some((r[36], if g7 { r[35] & 1 != 0 } else { r[35] == 1 }));
                 break;
             }
         }
         let Some((pct, charging)) = got else { continue };
-        let mut s = Status::new(format!("gamesir:{}", hex4(pid)), "GameSir Cyclone 2", Kind::Gamepad);
+        let mut s = Status::new(format!("gamesir:{}", hex4(pid)), if g7 { "GameSir G7 Pro 8K" } else { "GameSir Cyclone 2" }, Kind::Gamepad);
         s.percent = pct as i32;
         s.charging = charging;
         ctx.add(s, vid, pid);

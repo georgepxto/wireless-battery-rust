@@ -30,7 +30,14 @@ taskbar widget.</sub>
 
 - **Taskbar widget** next to the notification area, with an icon and a percentage per device.
 - **Show all devices or only one**, and hide individual devices.
-- **Low-battery notification** when a device drops to 20%, once per discharge.
+- **Battery history card**: left-click the widget to see each device's level over the last 24
+  hours, with an estimate of the time left (or the time until full while charging). The estimate
+  also appears in the tooltip.
+
+<p align="center"><img src="docs/card-dark.png" alt="Battery history card" width="344"></p>
+
+- **Low-battery notifications** at 20%, 10% and 5%, once each per discharge. Optionally, a
+  notification when a charging device reaches 80%.
 - **Brand colors**: devices of 16 known brands (Logitech, Razer, SteelSeries, Corsair, HyperX, ROG,
   ZOWIE, PlayStation, Xbox, Samsung, Apple, Jabra, JBL, Cooler Master, Steam, Redragon) get their
   maker's color on the taskbar: the icon with a soft glow and a thin level bar under the
@@ -38,6 +45,8 @@ taskbar widget.</sub>
 - **Follows Windows**: light/dark taskbar theme, DPI scaling, a taskbar docked to the left or
   right (devices stacked in a column), and comes back by itself if Explorer restarts.
 - **Pauses while you play**: no device is queried while a game or any other app is full screen.
+  Optionally, it also pauses after 5 minutes without keyboard or mouse input, so idle devices can
+  sleep.
 - **Lightweight**: a single executable of about 500 KB, written in Rust with plain Win32 for the
   UI. No telemetry; the network is only used when you check for updates.
 - **Start with Windows** (optional, from the menu).
@@ -101,26 +110,36 @@ project, but not yet with this app. Reports are welcome.
   Motospeed X6, Delux M800 / M900, Attack Shark (including V6), Inphic IN10 MAX, Ajazz, Incott,
   Wraith W1, RK MG6 Pro, ZOWIE EC-CW / DW / U2, ASUS ROG, Razer, SteelSeries (Aerox 3 / 5 / 9
   including Gen 2 and special editions, Prime, Rival 3 / 650 / Pro), Corsair Slipstream and Sabre V2
-  Pro, Cooler Master MM712 / MM731, HyperX Pulsefire Haste 2 (Core / Mini), Akko V9 Dash Pro / Dash
-  V9 Ultra, Cherry XTRFY, Press Play ICARUS V2.
+  Pro, Cooler Master MM712 / MM731, HyperX Pulsefire Haste 2 (Core / Mini, also on its cable),
+  Pulsefire Haste (original), Pulsefire Dart, Pulsefire Saga Pro, Akko V9 Dash Pro / Dash V9 Ultra,
+  Cherry XTRFY, Press Play ICARUS V2. New in 0.13.0: MCHOSE L7 Ultra+ and A5 Ultra, WLMouse 1K
+  receiver and more cables, Keychron M1 / M2 / M3 / M6 / M6S / M7 on the 1K receiver or cable, M5,
+  BM25, G6 HE 8K and mice on the Link-KM / TurboLink 8K, SteelSeries Prime Mini and Aerox 5
+  Destiny 2 Edition, ROCCAT Kone XP Air and Kone Pro Air, Glorious Model I 2 Wireless, Thunderobot
+  ML903 (NearLink), and a Razer mouse paired to a Razer keyboard's receiver.
 - **Controllers on their own 2.4 GHz dongles** (XInput sees most of them as wired pads, so the
-  level is read from the vendor channel): GameSir Nova / Nova 2 / Nova Lite / Cyclone 2 / Tarantula
-  Pro / NovaPro, Flydigi Vader 5 Pro / Apex 5, 8BitDo Ultimate 2 / 2C / 3-mode / Pro 2 / Pro 3 /
-  SN30 Pro / SF30 Pro, BEITONG KP20 / KP40D, Steam Controller, and Switch Pro-compatible pads (while
+  level is read from the vendor channel): GameSir Nova / Nova 2 / Nova Lite / Nova Vision / T3XS /
+  Cyclone 2 / Cyclone 3 / N3S / G7 Pro 8K / Tarantula Pro / NovaPro, Flydigi Vader 5 Pro / Apex 5, 8BitDo Ultimate 2 / 2C / 3-mode / Pro 2 / Pro 3 /
+  SN30 Pro / SF30 Pro (Ultimate 3 Controller for Xbox through Windows), BEITONG KP20 / KP40D, Steam Controller, and Switch Pro-compatible pads (while
   Steam Input is on).
 - **Anything else on USB** that reports its battery the standard HID way (a "Battery Strength" or
   "Absolute State Of Charge" field), read straight from the device's report descriptor.
-- **Keyboards**: AULA (more receivers), MCHOSE (G75 V2, G87 V2, K99 V3, K87 V3), Keychron (classic,
-  8K, 4K, Nape), Rongyuan-based boards, SONiX-based boards (AJAZZ AK820 / AK980, EPOMAKER P75, RK R75,
+- **Keyboards**: AULA (more receivers, MCHOSE G98 V2), MCHOSE (G75 V2, G87 V2, K99 V3, K87 V3,
+  Mix 87-III), Keychron (classic, 8K, 4K, Nape, K5 Max / K8 Max with the battery firmware), 8BitDo
+  Retro 87, Rongyuan-based boards, SONiX-based boards (AJAZZ AK820 / AK980, EPOMAKER P75, RK R75,
   Redragon K742B, Lofree Flow 2, NuPhy Air75 V2, NUT65, WEIKAV MAX102, Lemokey Link and others),
-  CHERRY MX 3.0S Wireless, ATK V75X, ATK Z87, VGN / VXE (S99, V98 Pro, N75 Pro, VXE75, V87), Feker
+  about 20 more SONiX receivers (ATK A87 Pro / A98 Pro / YOGO 75 Pro, Meletrix Zoom 75 / Zoom64,
+  CIDOO QK61 / QK104 Pro, NuPhy Halo75 V2, EPOMAKER TIDE 75 / Galaxy100, MSI FORGE GK600 and others),
+  CHERRY MX 3.0S Wireless and MX-LP 2.1 Compact Wireless, ATK V75X, ATK Z87, VGN / VXE (S99, V98 Pro, N75 Pro, VXE75, V87), Feker
   Alice80, Razer.
 - **Headsets**: Corsair (VOID family, VOID WIRELESS V2, VIRTUOSO, HS80 MAX), SteelSeries (Arctis 1,
-  7, 9, Pro Wireless, 7+, Nova 3P / 5 / 7 / Pro Wireless, GameBuds), MCHOSE X9 and V9 Pro 2,
-  HyperX (Cloud III, III S, II, II Core, Alpha, Alpha 2, Flight, Flight S, Flight for PS, Stinger
-  Core, Cloud Core Wireless DTS), Razer (BlackShark V2 HyperSpeed, V2 Pro 2020 / 2023, V3, V3 Pro,
-  V3 Pro for Xbox, V3 X, Barracuda X 2022), Audeze Maxwell / Maxwell 2, Logitech G435 (`046D:0ADF`
-  dongle), Sony INZONE (H9 II, H5, Buds), Jabra, JBL Quantum, Fractal Scape, ASUS ROG.
+  7, 9, Pro Wireless, 7+, Nova 3P / 5 / 7 / Pro Wireless, GameBuds, GameBuds X), MCHOSE X9, V9 Pro 2
+  and V9 Turbo / Turbo+, HyperX (Cloud III, III S, II, II Core, Alpha, Alpha 2, Flight, Flight S,
+  Flight for PS, Stinger Core, Stinger 2, Stinger 3, Cloud Core Wireless DTS), Razer (BlackShark V2
+  HyperSpeed, V2 Pro 2020 / 2023 / Xbox, V3, V3 Pro, V3 Pro for Xbox, V3 X, Barracuda X 2021 /
+  2022 / Chroma, Nari), Audeze Maxwell / Maxwell 2, Logitech G435 (`046D:0ADF` dongle) and G735,
+  Sony INZONE (H9 II, H5, Buds), Jabra, JBL Quantum (including 350 / 360 / 610 / 800 / 810 / 910),
+  Fractal Scape, ROCCAT Syn Max Air, ASUS ROG.
 
 ### Tested on real hardware
 
@@ -163,23 +182,28 @@ The executable is not code-signed, so Windows SmartScreen may warn on the first 
 
 ## Using it
 
-Click the widget (left or right button) to open the menu:
+Left-click the widget to open the battery history card (click again, press Esc or click elsewhere to
+close it). Right-click to open the menu:
 
 - **Device list**: every device found in this session, with its status. Uncheck a device to hide
   it from the taskbar.
 - **Mostrar na barra** (show on the taskbar): **all devices**, or **only** one specific device.
   In "only one" mode, the device stays on the taskbar (with "—") even while disconnected.
 - **Atualizar agora**: read every device now.
-- **Avisos de bateria baixa**: turn the low-battery notification on or off.
+- **Avisos de bateria baixa**: turn the low-battery notifications (20%, 10%, 5%) on or off.
+- **Avisar em 80% carregando**: notify when a charging device reaches 80% (off by default).
 - **Cores das marcas** (brand colors): turn the brand colors on or off.
+- **Pausar com o PC ocioso**: skip readings after 5 minutes without keyboard or mouse input
+  (off by default).
 - **Iniciar com o Windows**: start with Windows.
+- **Limpar histórico de bateria**: delete the 24-hour history of every device.
 - **Procurar atualizações** (check for updates): asks GitHub for the latest release. If there is a
   newer version, it downloads `wireless-battery.exe`, checks it against the SHA-256 published with
   the release, replaces the running executable in place and restarts. The previous executable is
   kept as `wireless-battery.old` until the next start.
 - **Sair**: exit.
 
-Hover the widget to see each device's full name and status.
+Hover the widget to see each device's full name, status and estimated time left.
 
 > The menu and tooltip text are currently in Portuguese.
 
@@ -229,7 +253,8 @@ thread is idle.
 
 | Location | Purpose |
 |---|---|
-| `HKCU\Software\wireless-battery` (`Display`, `Hidden`, `LowBatteryAlerts`) | Menu choices |
+| `HKCU\Software\wireless-battery` (`Display`, `Hidden`, `LowBatteryAlerts`, `ChargeAlert`, `IdlePause`, `BrandColors`) | Menu choices |
+| `%LOCALAPPDATA%\WirelessBattery\history.tsv` | Battery history of the last 24 hours |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `WirelessBattery` | Start with Windows |
 | `HKCU\Software\Classes\AppUserModelId\WirelessBattery` | Allows Windows notifications |
 
@@ -246,8 +271,14 @@ thread is idle.
   controller to Windows as a wired Xbox controller with a fixed "full" battery, unrelated to the
   real level. The app ignores that value, so the controller is not shown on the dongle. Over
   Bluetooth in PC mode it appears as an Xbox controller.
-- **AULA**: on the USB cable the keyboard reports
-  "charging" without a percentage.
+- **AULA** (and MCHOSE G98 V2): with the cable in, the keyboard reports a level frozen at the
+  moment charging began, so the app keeps the last real level with the charging mark until the
+  cable comes out (or the keyboard reports 100%).
+- **Battery estimates** need about 20 minutes of use with the level moving by at least 3% before
+  they appear, and assume the device keeps being used the same way.
+- **Not ported yet**: Sony WH / WF and Anker Soundcore earbuds read over their own Bluetooth
+  protocol (the per-bud and case levels; the level Windows shows is still used), and the Logitech
+  G435 on its older `046D:0ACB` dongle, whose only battery read briefly stops the headset's audio.
 - **MCHOSE**: only the V9 Pro protocol is known. Other MCHOSE headsets with the same interface may
   work, but are untested. While the USB cable is plugged in, the headset stops talking through the
   2.4 GHz dongle; the app reads it through the cable instead, as a single device.

@@ -15,6 +15,7 @@ use crate::hid::{DeviceInfo, HidApi, HidDevice, Mode};
 type Poll = fn(&mut Ctx);
 
 const ORDER: &[(&str, Poll)] = &[
+    ("glorious_i2", glorious_i2::poll), // so escuta; antes de tudo no 093A
     ("sinowealth", misc_new::poll_sinowealth),
     ("aula_wired", aula::poll_wired), // antes do Glorious, que tambem usa o VID 258A
     ("glorious", glorious::poll),
@@ -49,6 +50,7 @@ const ORDER: &[(&str, Poll)] = &[
     ("mchose_g3", mchose_mouse::poll_g3),
     ("mchose_modern", mchose_new::poll_modern),
     ("mchose_headset", mchose_new::poll_headset),
+    ("mchose_v9turbo", mchose_new::poll_v9_turbo),
     ("mchose_keyboard", mchose_new::poll_keyboard),
     ("misc_mice", misc_mice::poll),
     ("fantech", fantech::poll),
@@ -56,8 +58,10 @@ const ORDER: &[(&str, Poll)] = &[
     ("razer_headset", razer_headset::poll),
     ("hyperx", hyperx::poll),
     ("logitech_g435", logitech_g435::poll),
+    ("logitech_g735", logitech_g735::poll),
     ("razer", razer::poll),
     ("steelseries", steelseries::poll),
+    ("roccat", roccat::poll),
     ("audeze", audeze::poll),
     ("corsair", corsair::poll),
     ("coolermaster", coolermaster::poll),
@@ -68,6 +72,7 @@ const ORDER: &[(&str, Poll)] = &[
     ("eightbitdo", eightbitdo::poll),
     ("beitong", beitong::poll),
     ("pressplay", misc_new::poll_pressplay),
+    ("ml903", misc_new::poll_ml903),
     ("generic", generic::poll),
 ];
 
@@ -107,6 +112,7 @@ pub mod fantech;
 pub mod fractal;
 pub mod generic;
 pub mod glorious;
+pub mod glorious_i2;
 pub mod hyperx;
 pub mod inzone;
 pub mod jabra;
@@ -115,6 +121,7 @@ pub mod keychron;
 pub mod kysona;
 pub mod lamzu;
 pub mod logitech_g435;
+pub mod logitech_g735;
 pub mod mchose_mouse;
 pub mod mchose_new;
 pub mod misc_mice;
@@ -125,6 +132,7 @@ pub mod rapoo;
 pub mod razer;
 pub mod razer_headset;
 pub mod rk;
+pub mod roccat;
 pub mod rog;
 pub mod rongyuan;
 pub mod sonix;

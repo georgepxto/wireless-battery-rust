@@ -1,7 +1,7 @@
 //! Aparelhos no canal de 64 bytes FF1C:0092 (report 4) da Evision / CHERRY / ATK / VGN:
 //! frame [0] report 4, [1..2] soma (LE) de bytes[3..], [3] tipo, [4..] payload; status = tipo 0x1A.
 //! - Akko V9 Dash Pro (38EE:000C) e Dash V9 Ultra (38EE:000F, "Akko 8K Receiver").
-//! - CHERRY MX 3.0S Wireless (dongle 046A:00EA, cabo 00E3).
+//! - CHERRY MX 3.0S Wireless (dongle 046A:00EA, cabo 00E3) e MX-LP 2.1 Compact (01B7, cabo 01B2).
 //! - Teclados Evision no receptor 320F:5088 / cabo 5055: ATK V75X e os VGN / VXE (S99, V98 Pro, N75 Pro,
 //!   VXE75, V87), Feker Alice80 ("Wireless Gaming Keyboard"); conferidos pelo nome do produto.
 //! - ATK Z87 (receptor 373B:1012).
@@ -66,22 +66,29 @@ pub fn poll_akko(ctx: &mut Ctx) {
 }
 
 pub fn poll_cherry(ctx: &mut Ctx) {
-    // Cabo primeiro: com ele o teclado esta ligado e acordado. Uma entrada so.
-    'outer: for pid in [0x00E3u16, 0x00EA] {
-        if ctx.is_claimed(0x046A, pid) {
-            continue;
-        }
-        for c in ctx.find(0x046A, pid, ff1c) {
-            let Some(r) = ctx.open(&c).and_then(|d| query_status(&d, false)) else { continue };
-            let mut s = Status::new("cherry:mx30s", "CHERRY MX 3.0S Wireless", Kind::Keyboard);
-            if r[8] <= 100 {
-                s.percent = r[8] as i32;
-                s.charging = r[9] != 0;
-            } else {
-                s.asleep = true;
+    // (chave, nome, dongle, cabo); o MX-LP 2.1 usa a mesma consulta (krisgfx9 17b427c).
+    let models = [
+        ("cherry:mx30s", "CHERRY MX 3.0S Wireless", 0x00EAu16, 0x00E3u16),
+        ("cherry:mxlp21", "CHERRY MX-LP 2.1 Compact Wireless", 0x01B7, 0x01B2),
+    ];
+    for (key, name, dongle, cable) in models {
+        // Cabo primeiro: com ele o teclado esta ligado e acordado. Uma entrada so.
+        'outer: for pid in [cable, dongle] {
+            if ctx.is_claimed(0x046A, pid) {
+                continue;
             }
-            ctx.add(s, 0x046A, pid);
-            break 'outer;
+            for c in ctx.find(0x046A, pid, ff1c) {
+                let Some(r) = ctx.open(&c).and_then(|d| query_status(&d, false)) else { continue };
+                let mut s = Status::new(key, name, Kind::Keyboard);
+                if r[8] <= 100 {
+                    s.percent = r[8] as i32;
+                    s.charging = r[9] != 0;
+                } else {
+                    s.asleep = true;
+                }
+                ctx.add(s, 0x046A, pid);
+                break 'outer;
+            }
         }
     }
     poll_xtrfy(ctx);

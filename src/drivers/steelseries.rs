@@ -89,9 +89,10 @@ fn nova_family(d: &HidDevice, pid: u16) -> Option<(Status, bool)> {
         s.connected = r[1] != 0x02;
         s.percent = clamp100(r[3] as i32);
         s.charging = r[4] == 0x01;
-    } else if pid == 0x230A {
-        // Arctis GameBuds: o menor nivel entre os fones fora do estojo.
-        s = Status::new(format!("steelseries:{}", hex4(pid)), "SteelSeries Arctis GameBuds", Kind::Earbuds);
+    } else if pid == 0x230A || pid == 0x2317 {
+        // Arctis GameBuds (X): o menor nivel entre os fones fora do estojo.
+        let name = if pid == 0x2317 { "SteelSeries Arctis GameBuds X" } else { "SteelSeries Arctis GameBuds" };
+        s = Status::new(format!("steelseries:{}", hex4(pid)), name, Kind::Earbuds);
         let mut lvl = -1;
         if r[3] == 0x03 {
             lvl = r[5] as i32;
@@ -159,6 +160,10 @@ const AEROX: &[(u16, u16, &str, bool, bool)] = &[
     (0x1840, 0x1840, "SteelSeries Prime Wireless", false, false),
     (0x1842, 0x1840, "SteelSeries Prime Wireless", true, false),
     (0x1860, 0x1860, "SteelSeries Aerox 5 Wireless Diablo IV Edition", false, false),
+    (0x185C, 0x185C, "SteelSeries Aerox 5 Wireless Destiny 2 Lightfall Edition", false, false),
+    (0x185E, 0x185C, "SteelSeries Aerox 5 Wireless Destiny 2 Lightfall Edition", true, false),
+    (0x1848, 0x1848, "SteelSeries Prime Mini Wireless", false, false),
+    (0x184A, 0x1848, "SteelSeries Prime Mini Wireless", true, false),
 ];
 
 fn aerox(d: &HidDevice, pid: u16) -> Option<(Status, bool)> {
@@ -233,16 +238,16 @@ const MODELS: &[(&[u16], Accept, Poll)] = &[
     (&[0x1260, 0x12AD, 0x1252], ff43, arctis7),
     (&[0x12C2], |c| iface(c, 0), arctis9),
     (&[0x1290], |c| iface(c, 0), arctis_pro_wireless),
-    (&[0x12E0, 0x225D], |c| iface(c, 4), nova_pro_wireless),
+    (&[0x12E0, 0x12E5, 0x225D], |c| iface(c, 4), nova_pro_wireless),
     (
         &[
-            0x220E, 0x2212, 0x2216, 0x2236, 0x2269, 0x226D, 0x2232, 0x2253, 0x230A, 0x2202, 0x22A1, 0x227E, 0x2206, 0x2258, 0x229E, 0x22AD, 0x223A, 0x22A9, 0x227A, 0x22A4,
+            0x220E, 0x2212, 0x2216, 0x2236, 0x2269, 0x226D, 0x2232, 0x2253, 0x230A, 0x2317, 0x2202, 0x22A1, 0x227E, 0x2206, 0x2258, 0x229E, 0x22AD, 0x223A, 0x22A9, 0x227A, 0x22A4,
             0x22A5, 0x220A, 0x22A7,
         ],
         ffc0,
         nova_family,
     ),
-    (&[0x1838, 0x183A, 0x1878, 0x187A, 0x1890, 0x1892, 0x1852, 0x1854, 0x1858, 0x185A, 0x1840, 0x1842, 0x1860], |c| iface(c, 3), aerox),
+    (&[0x1838, 0x183A, 0x1878, 0x187A, 0x1890, 0x1892, 0x1852, 0x1854, 0x1858, 0x185A, 0x1840, 0x1842, 0x1860, 0x185C, 0x185E, 0x1848, 0x184A], |c| iface(c, 3), aerox),
     (&[0x1830, 0x1872], |c| iface(c, 3), rival),
     (&[0x172B, 0x1726], |c| iface(c, 0), rival),
     (&[0x1880], |c| iface(c, 2), rival_pro),

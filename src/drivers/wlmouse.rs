@@ -1,4 +1,5 @@
-//! WLMouse (VID 36A7): Beast X 8K, Beast X Mini / Mini Pro, Beast X Pro, Beast MAX, Sword X 8K.
+//! WLMouse (VID 36A7): Beast X 8K, Beast X Mini / Mini Pro, Beast X Pro, Beast MAX, Beast G, Sword X 8K
+//! e o receptor 1K.
 //! Portado de krisgfx9/Wireless-Device-Battery-Monitor (GPL-3.0), wlmouse.cpp.
 //! Colecao FFFF, feature report 0 de 65 bytes: [00][00][00][02][02][00][83]; resposta
 //! [00][estado][00][02][02][00][83][carregando][bateria%]; A1/A2 = respondeu, A0 = dormindo.
@@ -14,14 +15,20 @@ const VID: u16 = 0x36A7;
 const MODELS: &[(u16, bool, &str, u16)] = &[
     (0xA879, false, "WLMouse Sword X 8K", 0xA878),
     (0xA884, false, "WLMouse Beast X 8K", 0xA883),
-    (0xA860, false, "WLMouse mouse", 0),
+    (0xA861, false, "WLMouse Beast G", 0xA860),
+    (0xA869, false, "WLMouse Beast X Mini Pro", 0xA868),
     (0xA866, false, "WLMouse mouse", 0),
     (0xA867, false, "WLMouse mouse", 0),
+    (0xA871, false, "WLMouse Beast X Pro", 0xA870),
+    (0xA886, false, "WLMouse Beast X Mini", 0xA885),
     (0xA856, true, "WLMouse Beast X V2", 0),
+    (0xA860, true, "WLMouse Beast G", 0),
     (0xA868, true, "WLMouse Beast X Mini Pro", 0),
     (0xA870, true, "WLMouse Beast X Pro", 0),
     (0xA878, true, "WLMouse Sword X 8K", 0),
     (0xA880, true, "WLMouse Beast MAX", 0),
+    // Receptor 1K, de varios modelos; fica mudo com o mouse pareado no receptor 8K.
+    (0xA882, true, "WLMouse mouse", 0),
     (0xA883, true, "WLMouse Beast X 8K", 0),
     (0xA885, true, "WLMouse Beast X Mini", 0),
 ];

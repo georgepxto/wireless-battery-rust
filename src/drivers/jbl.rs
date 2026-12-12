@@ -1,4 +1,5 @@
-//! Headsets JBL Quantum 520 / 650 / 850 / 950 (e X), VID 0ECB, protocolo "HIDV3" na colecao FF12.
+//! Headsets JBL Quantum 520 / 650 / 850 / 950 (e X), VID 0ECB, protocolo "HIDV3" na colecao FF12;
+//! Quantum 350 / 360 / 610 / 800 / 810 / 910 pelo "HIDV1" (GET 68 e GET 49).
 //! Pedido (feature 88): [88][00 DD][01 00][01][00][02 00][feature lo][feature hi]; resposta (input 86)
 //! [86][00 DD][01 00][01][00][len][status][feature][tam][valor]. Bateria = feature 000D, um byte:
 //! bit 7 carregando, bits 0..6 porcentagem.
@@ -45,7 +46,40 @@ fn get_battery(d: &HidDevice) -> Option<u8> {
     (info & 0x7F <= 100).then_some(info)
 }
 
+/// Headsets HIDV1: GET 68 (link) e GET 49 (nivel), um byte cada, so leitura.
+/// (pid, interface, pagina de uso ou 0 = qualquer, nome)
+const HIDV1: &[(u16, i32, u16, &str)] = &[
+    (0x206B, 3, 0x0001, "JBL Quantum 350 Wireless"),
+    (0x205C, 5, 0, "JBL Quantum 610 Wireless"),
+    (0x2115, 5, 0x0001, "JBL Quantum 360 Wireless"),
+    (0x2069, 5, 0, "JBL Quantum 810 Wireless"),
+    (0x2088, 5, 0, "JBL Quantum 910 Wireless"),
+    (0x203E, 5, 0, "JBL Quantum 800"),
+];
+
+fn poll_hidv1(ctx: &mut Ctx) {
+    for &(pid, iface, page, name) in HIDV1 {
+        if ctx.is_claimed(VID, pid) {
+            continue;
+        }
+        let colls = ctx.find(VID, pid, |c| c.interface_number() == iface && c.feature_len() >= 2 && (page == 0 || (c.usage_page() == page && c.usage() == 0)));
+        for c in colls {
+            let Some(d) = ctx.open_read_only(&c) else { continue };
+            let get = |id: u8| d.get_feature(id).filter(|r| r.len() >= 2 && r[0] == id).map(|r| r[1]);
+            if get(0x68) != Some(1) {
+                continue;
+            }
+            let Some(p) = get(0x49).filter(|p| *p <= 100) else { continue };
+            let mut s = Status::new(format!("jbl:{}", hex4(pid)), name, Kind::Headset);
+            s.percent = p as i32;
+            ctx.add(s, VID, pid);
+            break;
+        }
+    }
+}
+
 pub fn poll(ctx: &mut Ctx) {
+    poll_hidv1(ctx);
     for &(pid, name) in MODELS {
         if ctx.is_claimed(VID, pid) {
             continue;

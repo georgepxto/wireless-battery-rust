@@ -149,7 +149,12 @@ fn poll_v3x(ctx: &mut Ctx) {
 static HS_SEQ: AtomicU8 = AtomicU8::new(0);
 
 fn hs_query(d: &HidDevice, cmd: u8) -> Option<u8> {
-    let seq = 0x60 | (HS_SEQ.fetch_add(1, Ordering::Relaxed) & 0x1F);
+    hs_query_with(d, cmd, false)
+}
+
+/// `chroma`: Barracuda X Chroma, transaction id fixo 0x60 e cabecalho inteiro conferido.
+fn hs_query_with(d: &HidDevice, cmd: u8, chroma: bool) -> Option<u8> {
+    let seq = if chroma { 0x60 } else { 0x60 | (HS_SEQ.fetch_add(1, Ordering::Relaxed) & 0x1F) };
     let mut b = vec![0u8; 64];
     b[0] = 0x02;
     b[2] = seq;
@@ -166,6 +171,9 @@ fn hs_query(d: &HidDevice, cmd: u8) -> Option<u8> {
             continue;
         }
         if r[1..62].iter().fold(0, |a, x| a ^ x) != r[62] {
+            continue;
+        }
+        if chroma && (r[1] != 0x02 || r[3..6] != [0, 0, 0] || r[6] != 0x05 || r[7] != 0 || r[8] != 0x80 || r[9] != 0x80 || r[11] != 1 || r[12] != 1) {
             continue;
         }
         return Some(r[13]);
@@ -193,16 +201,39 @@ fn poll_v2_hyperspeed(ctx: &mut Ctx) {
     }
 }
 
-// ---- BlackShark V2 Pro 2020 ---------------------------------------------------------------------
+/// Barracuda X Chroma (1532:0574): FF14:0001 na interface 3, consultas 21 e 2A com id 0x60.
+/// (tochtlani/synapseless, itayavra/batterywatch#55)
+fn poll_barracuda_x_chroma(ctx: &mut Ctx) {
+    let pid = 0x0574;
+    if ctx.is_claimed(VID, pid) {
+        return;
+    }
+    for c in ctx.find(VID, pid, |c| c.interface_number() == 3 && c.usage_page() == 0xFF14 && c.usage() == 1 && c.output_len() >= 64 && c.input_len() >= 64) {
+        let Some(d) = ctx.open(&c) else { continue };
+        let Some(level) = hs_query_with(&d, 0x21, true).filter(|l| *l <= 100) else { continue };
+        let mut s = Status::new(format!("barracuda:{}", hex4(pid)), "Razer Barracuda X Chroma", Kind::Headset);
+        s.percent = level as i32;
+        s.charging = hs_query_with(&d, 0x2A, true) == Some(1);
+        ctx.add(s, VID, pid);
+        return;
+    }
+}
+
+// ---- Avnera: BlackShark V2 Pro 2020, Barracuda X 2021, Nari -------------------------------------
 
 fn poll_v2_pro_2020(ctx: &mut Ctx) {
-    let pid = 0x0528;
+    poll_avnera(ctx, 0x0528, "Razer BlackShark V2 Pro (2020)", "blackshark:0528", 3);
+    poll_avnera(ctx, 0x0536, "Razer Barracuda X (2021)", "barracuda:0536", 3);
+    poll_avnera(ctx, 0x051C, "Razer Nari", "razer:nari:051c", 5);
+}
+
+fn poll_avnera(ctx: &mut Ctx, pid: u16, name: &str, key: &str, iface: i32) {
     const REPLY: [u8; 9] = [0xFF, 0x0F, 0x05, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05];
     const STALE: [u8; 9] = [0xFF, 0x01, 0x00, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05];
     if ctx.is_claimed(VID, pid) {
         return;
     }
-    for c in ctx.find(VID, pid, |c| c.interface_number() == 3 && c.usage_page() == 0xFF00 && c.usage() == 1 && c.feature_len() == 64) {
+    for c in ctx.find(VID, pid, |c| c.interface_number() == iface && c.usage_page() == 0xFF00 && c.usage() == 1 && c.feature_len() == 64) {
         let Some(d) = ctx.open_feature_only(&c) else { continue };
         if d.send_feature_report(&[0xFF, 0x0A, 0x00, 0xFD, 0x04, 0x12, 0xF1, 0x02, 0x05]).is_err() {
             continue;
@@ -215,7 +246,7 @@ fn poll_v2_pro_2020(ctx: &mut Ctx) {
             if !fresh && !offline {
                 continue;
             }
-            let mut s = headset(pid, "Razer BlackShark V2 Pro (2020)");
+            let mut s = Status::new(key, name, Kind::Headset);
             let mv = if fresh { u16::from_be_bytes([r[12], r[13]]) } else { 0 };
             s.connected = mv != 0;
             if s.connected {
@@ -278,14 +309,20 @@ fn pa_query(d: &HidDevice, cmd: u8) -> Option<u8> {
 }
 
 fn poll_v2_pro_2023(ctx: &mut Ctx) {
-    let pid = 0x0555;
+    // 0A49: BlackShark V2 Pro para Xbox, mesma troca (WilsonMerlo/BatteryTray).
+    for pid in [0x0555, 0x0A49] {
+        poll_pa(ctx, pid);
+    }
+}
+
+fn poll_pa(ctx: &mut Ctx, pid: u16) {
     if ctx.is_claimed(VID, pid) {
         return;
     }
     for c in ctx.find(VID, pid, |c| c.usage_page() == 0xFF00 && c.output_len() >= 64 && c.input_len() >= 16) {
         let Some(d) = ctx.open(&c) else { continue };
         let Some(level) = pa_query(&d, 0x21).filter(|l| *l <= 100) else { continue };
-        let mut s = headset(pid, "Razer BlackShark V2 Pro (2023)");
+        let mut s = headset(pid, if pid == 0x0A49 { "Razer BlackShark V2 Pro (Xbox)" } else { "Razer BlackShark V2 Pro (2023)" });
         s.percent = level as i32;
         s.charging = pa_query(&d, 0x2A).is_some_and(|c| c > 0);
         ctx.add(s, VID, pid);
@@ -410,36 +447,154 @@ impl Barracuda {
     }
 }
 
-fn poll_barracuda(ctx: &mut Ctx) {
-    for pid in [0x0550u16, 0x0552] {
-        if ctx.is_claimed(VID, pid) {
-            continue;
-        }
-        let macronix = pid == 0x0552;
-        let usage = if macronix { 0 } else { 1 };
-        for c in ctx.find(VID, pid, |c| c.usage_page() == 0xFF00 && c.usage() == usage && c.output_len() >= 64 && c.input_len() >= 64) {
-            let Some(mut link) = ctx.open(&c).and_then(|d| Barracuda::open(d, macronix)) else { continue };
-            if !link.remote_mode(true) {
-                continue; // receptor sem headset (desligado, longe ou no Bluetooth)
-            }
-            let level = link.get(0x21);
-            let cable = if level.is_some() { link.get(0x2A) } else { None };
-            link.remote_mode(false);
-            let Some(level) = level.filter(|l| *l <= 100) else { continue };
-            let mut s = Status::new(format!("barracuda:{}", hex4(pid)), "Razer Barracuda X (2022)", Kind::Headset);
-            s.percent = level as i32;
-            s.charging = cable == Some(1);
-            ctx.add(s, VID, pid);
-            break;
+/// Uma rodada. O modo remoto e desligado sempre que o pedido para liga-lo chegou ao receptor,
+/// mesmo sem confirmacao: receptor esquecido encaminhando ao headset deixa ele mudo ate replugar.
+fn query_barracuda(link: &mut Barracuda) -> Option<(u8, bool)> {
+    let on = link.remote_mode(true);
+    let sent = link.seq != 0;
+    let mut level = None;
+    let mut cable = None;
+    if on {
+        level = link.get(0x21).filter(|l| *l <= 100);
+        if level.is_some() {
+            cable = link.get(0x2A);
         }
     }
+    if sent {
+        link.remote_mode(false);
+    }
+    level.map(|l| (l, cable == Some(1)))
+}
+
+/// Quando pode falar com um receptor Barracuda X (2022): no maximo uma rodada por minuto, receptor
+/// recem-plugado fica 15 s em paz, e rodadas falhas recuam de 2 a 30 min. (krisgfx9 razer_barracuda_gate.h)
+#[derive(Default)]
+pub struct Gate {
+    not_before: Option<Instant>,
+    last_query: Option<Instant>,
+    retry_at: Option<Instant>,
+    failures: u32,
+}
+
+impl Gate {
+    pub fn seen(&mut self, now: Instant, app_running: bool) {
+        if self.not_before.is_none() {
+            self.not_before = Some(if app_running { now + Duration::from_secs(15) } else { now });
+        }
+    }
+    pub fn may_query(&self, now: Instant) -> bool {
+        self.not_before.is_some_and(|t| now >= t)
+            && self.retry_at.is_none_or(|t| now >= t)
+            && self.last_query.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(60))
+    }
+    pub fn backing_off(&self, now: Instant) -> bool {
+        self.failures > 0 && self.retry_at.is_some_and(|t| now < t)
+    }
+    pub fn begin(&mut self, now: Instant) {
+        self.last_query = Some(now);
+    }
+    pub fn succeeded(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+    }
+    pub fn failed(&mut self, now: Instant) {
+        let mins = (2u64 << self.failures.min(4)).min(30);
+        self.failures += 1;
+        self.retry_at = Some(now + Duration::from_secs(mins * 60));
+    }
+}
+
+struct BarracudaRx {
+    gate: Gate,
+    last: Option<Status>,
+}
+
+static BARRACUDA: Mutex<(bool, Option<HashMap<std::ffi::CString, BarracudaRx>>)> = Mutex::new((false, None));
+
+fn poll_barracuda(ctx: &mut Ctx) {
+    let mut g = BARRACUDA.lock().unwrap();
+    let app_running = g.0;
+    g.0 = true;
+    let receivers = g.1.get_or_insert_with(HashMap::new);
+    let mut paths = Vec::new();
+    for pid in [0x054Eu16, 0x0550, 0x0552] {
+        if ctx.is_claimed(VID, pid) || ctx.find(VID, pid, |_| true).is_empty() {
+            continue;
+        }
+        ctx.claim(VID, pid);
+        let macronix = pid == 0x0552;
+        let usage = if macronix { 0 } else { 1 };
+        let colls = ctx.find(VID, pid, |c| c.usage_page() == 0xFF00 && c.usage() == usage && c.output_len() >= 64 && c.input_len() >= 64);
+        let Some(c) = colls.first() else { continue };
+        let path = c.path().to_owned();
+        paths.push(path.clone());
+        let rx = receivers.entry(path).or_insert_with(|| BarracudaRx { gate: Gate::default(), last: None });
+        let now = Instant::now();
+        rx.gate.seen(now, app_running);
+        let report_last = |ctx: &mut Ctx, rx: &BarracudaRx, stale: bool| {
+            if let Some(mut s) = rx.last.clone() {
+                if stale {
+                    s.asleep = true;
+                }
+                ctx.add(s, VID, pid);
+            }
+        };
+        if !rx.gate.may_query(now) {
+            let stale = rx.gate.backing_off(now);
+            report_last(ctx, rx, stale);
+            continue;
+        }
+        rx.gate.begin(now);
+        let reading = ctx.open(c).and_then(|d| Barracuda::open(d, macronix)).and_then(|mut l| query_barracuda(&mut l));
+        match reading {
+            Some((level, charging)) => {
+                rx.gate.succeeded();
+                let mut s = Status::new(format!("barracuda:{}", hex4(pid)), "Razer Barracuda X (2022)", Kind::Headset);
+                s.percent = level as i32;
+                s.charging = charging;
+                rx.last = Some(s.clone());
+                ctx.add(s, VID, pid);
+            }
+            None => {
+                rx.gate.failed(now);
+                report_last(ctx, rx, true);
+            }
+        }
+    }
+    receivers.retain(|k, _| paths.contains(k));
 }
 
 pub fn poll(ctx: &mut Ctx) {
     poll_v2_hyperspeed(ctx);
+    poll_barracuda_x_chroma(ctx);
     poll_barracuda(ctx);
     poll_v2_pro_2020(ctx);
     poll_v2_pro_2023(ctx);
     poll_v3x(ctx);
     poll_v3(ctx);
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::Gate;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn barracuda_gate_paces_and_backs_off() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+        g.seen(t0, true); // plugado com o app rodando: espera 15 s
+        assert!(!g.may_query(t0));
+        let t1 = t0 + Duration::from_secs(16);
+        assert!(g.may_query(t1));
+        g.begin(t1);
+        g.failed(t1);
+        assert!(g.backing_off(t1 + Duration::from_secs(60)));
+        assert!(!g.may_query(t1 + Duration::from_secs(119)));
+        assert!(g.may_query(t1 + Duration::from_secs(120)));
+        g.begin(t1 + Duration::from_secs(120));
+        g.succeeded();
+        assert!(!g.may_query(t1 + Duration::from_secs(150)));
+        assert!(g.may_query(t1 + Duration::from_secs(180)));
+    }
 }

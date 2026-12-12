@@ -27,7 +27,13 @@ fn scan_gamepads() -> windows::core::Result<Vec<Observation>> {
     for i in 0..pads.Size()? {
         let pad = pads.GetAt(i)?;
         let raw = RawGameController::FromGameController(&pad)?;
-        if raw.HardwareVendorId().is_ok_and(|v| FAKE_BATTERY_VENDORS.contains(&v)) {
+        let vid = raw.HardwareVendorId().unwrap_or(0);
+        let pid = raw.HardwareProductId().unwrap_or(0);
+        if FAKE_BATTERY_VENDORS.contains(&vid) {
+            continue;
+        }
+        // 8BitDo Ultimate 2C (2DC8:310A) no 2.4 GHz responde sempre 1000/1000 mWh: 100% inventado.
+        if (vid, pid) == (0x2DC8, 0x310A) {
             continue;
         }
         let report = pad.TryGetBatteryReport()?;
@@ -45,7 +51,13 @@ fn scan_gamepads() -> windows::core::Result<Vec<Observation>> {
         }
         let percent = (100.0 * remaining as f32 / full as f32).round().clamp(0.0, 100.0) as u8;
 
-        let name = raw.DisplayName().map(|n| n.to_string()).unwrap_or_default();
+        // O GIP chama controles de terceiros de "Xbox One Game Controller".
+        let name = match (vid, pid) {
+            (0x2DC8, 0x2072) => "8BitDo Ultimate 3 Controller for Xbox".to_string(),
+            (0x2DC8, _) => "8BitDo controller".to_string(),
+            (0x3537, _) => "GameSir controller".to_string(),
+            _ => raw.DisplayName().map(|n| n.to_string()).unwrap_or_default(),
+        };
         let id = raw.NonRoamableId().map(|n| n.to_string()).unwrap_or_else(|_| i.to_string());
         out.push(Observation {
             id: format!("xinput:{id}"),

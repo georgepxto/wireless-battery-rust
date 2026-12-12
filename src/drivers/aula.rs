@@ -21,7 +21,7 @@ use crate::device::Kind;
 use crate::hid::HidDevice;
 use std::time::Instant;
 
-const RECEIVERS: [(u16, u16); 2] = [(0x3554, 0xFA09), (0x41E4, 0x2001)];
+const RECEIVERS: [(u16, u16); 3] = [(0x3554, 0xFA09), (0x41E4, 0x2001), (0x41E4, 0x2004)];
 const REPORT: u8 = 0x13;
 const CMD_BATTERY: u8 = 0x4A;
 const CMD_MODEL: u8 = 0x05;
@@ -159,8 +159,10 @@ pub fn poll(ctx: &mut Ctx) {
             let name = model.unwrap_or(if mchose { "MCHOSE wireless keyboard" } else { "AULA F75" });
             let mut s = Status::new(format!("aula:{}:{}", hex4(vid), hex4(pid)), name, Kind::Keyboard);
             s.charging = r[6] >> 4 == 1;
-            // AULA no cabo: o nivel fica fixo em 100, entao so "carregando".
-            s.percent = if s.charging && !mchose { -1 } else { level };
+            // Com o cabo, o nivel fica parado no valor do comeco da carga (o G98 V2 responde 50 fixo):
+            // so "carregando", e a barra mantem o ultimo nivel com a marca. 100 no cabo e carga completa.
+            // (krisgfx9 aula.cpp, 2026-12-10)
+            s.percent = if s.charging && level != 100 { -1 } else { level };
             ctx.add(s, vid, pid);
             handled = true;
             break;

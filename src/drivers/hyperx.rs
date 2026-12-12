@@ -1,4 +1,4 @@
-//! Headsets HyperX sem fio (VID 03F0 da HP e 0951 da Kingston).
+//! Headsets HyperX sem fio e mouses Pulsefire (VID 03F0 da HP e 0951 da Kingston).
 //! Portado de krisgfx9/Wireless-Device-Battery-Monitor (GPL-3.0), hyperx.cpp; protocolos de
 //! Medprj/HyperXWM, LennardKittner/HyperHeadset, davidsantanaalves/HyperBatteryMonitor (MIT)
 //! e Sapd/HeadsetControl.
@@ -20,7 +20,9 @@ fn base(pid: u16, name: &str) -> Status {
 fn cloud3(d: &HidDevice, pid: u16) -> Option<Status> {
     let q = |cmd: u8| query(d, &[0x66, cmd], 800, |r| r.len() >= 5 && r[0] == 0x66 && r[1] == cmd);
     let r = q(0x82)?;
-    let mut s = base(pid, if pid == 0x069F || pid == 0x0995 { "HyperX Cloud II Core Wireless" } else { "HyperX Cloud III Wireless" });
+    // 0795 e o segundo id do Cloud II Core Wireless (por exemplo carregando): uma entrada so.
+    let core = matches!(pid, 0x069F | 0x0995 | 0x0795);
+    let mut s = base(if pid == 0x0795 { 0x0995 } else { pid }, if core { "HyperX Cloud II Core Wireless" } else { "HyperX Cloud III Wireless" });
     s.connected = r[2] != 0;
     if s.connected {
         if let Some(r) = q(0x8A) {
@@ -65,9 +67,22 @@ fn haste_wireless(d: &HidDevice, pid: u16) -> Option<Status> {
     use std::time::{Duration, Instant};
     static LINK_UP: Mutex<(Option<Instant>, bool)> = Mutex::new((None, false));
     let q = |cmd: u8, sub: u8| query(d, &[cmd, sub], 1000, |r| r.len() >= 8 && r[0] == cmd + 1 && r[1] == sub);
+    let wired = pid == HASTE2_CABLE;
+    // Enquanto o dongle acorda o mouse, a consulta volta FF ..: repete ate 4 vezes (krisgfx9 #376).
+    let battery_q = || {
+        for _ in 0..4 {
+            let r = query(d, &[0x50, 0x02], 1000, |r| (!r.is_empty() && r[0] == 0xFF) || (r.len() >= 8 && r[0] == 0x51 && r[1] == 0x02))?;
+            if r[0] != 0xFF {
+                return (r[2] <= 100).then_some(r);
+            }
+            sleep_ms(30);
+        }
+        None
+    };
     let link = q(0x52, 0x01);
-    let linked = link.as_ref().is_none_or(|r| r[2] != 0);
-    let battery = if linked { q(0x50, 0x02).filter(|r| r[2] <= 100) } else { None };
+    // No cabo o mouse esta sempre la.
+    let linked = wired || link.as_ref().is_none_or(|r| r[2] != 0);
+    let battery = if linked { battery_q() } else { None };
     if link.is_none() && battery.is_none() {
         return None;
     }
@@ -85,13 +100,44 @@ fn haste_wireless(d: &HidDevice, pid: u16) -> Option<Status> {
     let name = match pid {
         0x0AB5 => "HyperX Pulsefire Haste 2 Core Wireless",
         0x0DA0 => "HyperX Pulsefire Haste 2 Mini",
+        0x06BF => "HyperX Pulsefire Saga Pro",
         _ => "HyperX Pulsefire Haste 2 Wireless",
     };
-    let mut s = Status::new(format!("hyperx:{}", hex4(pid)), name, Kind::Mouse);
+    // No cabo, a mesma chave do dongle: o historico continua enquanto carrega.
+    let mut s = Status::new(format!("hyperx:{}", hex4(if wired { HASTE2_DONGLE } else { pid })), name, Kind::Mouse);
     s.connected = linked;
     if let Some(r) = battery.filter(|_| settled) {
         s.percent = r[2] as i32;
         s.charging = r[3] == 1 || r[3] == 2;
+    }
+    Some(s)
+}
+
+const HASTE2_DONGLE: u16 = 0x0F98;
+const HASTE2_CABLE: u16 = 0x0D97;
+
+/// Pulsefire Haste original (nao o 2): 64 bytes sem id, 51 -> [4] %, [5] 1 carregando / 2 cheio.
+/// 028E = receptor, 048E = cabo. (OpenMouse-Project/mouse-protocol, open-pulsefire-haste)
+fn haste_original(d: &HidDevice, pid: u16) -> Option<Status> {
+    let r = query(d, &[0x00, 0x51], 800, |r| r.len() >= 6 && r[0] == 0x51)?;
+    let mut s = Status::new(format!("hyperx:{}", hex4(pid)), "HyperX Pulsefire Haste Wireless", Kind::Mouse);
+    if (1..=100).contains(&r[4]) {
+        s.percent = r[4] as i32;
+        s.charging = matches!(r[5], 0x01 | 0x02);
+    }
+    Some(s)
+}
+
+/// Pulsefire Dart (dongle Kingston 0951:16E1, FF00 no MI_02): 51 -> 51 00 00 03 <%> <1 carregando>.
+/// Outro formato (51 00 02 EC 05 ..) nao traz nivel: mantem o ultimo. (santeri3700, PlasmaNGenuity)
+fn pulsefire_dart(d: &HidDevice, pid: u16) -> Option<Status> {
+    let r = query(d, &[0x00, 0x51], 1000, |r| r.len() >= 6 && r[0] == 0x51)?;
+    let mut s = Status::new(format!("hyperx:{}", hex4(pid)), "HyperX Pulsefire Dart", Kind::Mouse);
+    if r[1] != 0 || r[2] != 0 || r[3] != 0x03 || r[4] > 100 {
+        s.asleep = true;
+    } else {
+        s.percent = r[4] as i32;
+        s.charging = r[5] == 0x01;
     }
     Some(s)
 }
@@ -149,7 +195,7 @@ fn cloud_flight(d: &HidDevice, pid: u16) -> Option<Status> {
 fn cloud3s(d: &HidDevice, pid: u16) -> Option<Status> {
     let q = |cmd: u8| query(d, &[0x0C, 0x02, 0x03, 0x01, 0x00, cmd], 1000, |r| r.len() >= 7 && r[0] == 0x0C && r[5] == cmd && r[6] != 0xFF);
     let r = q(0x02)?;
-    let mut s = base(pid, "HyperX Cloud III S Wireless");
+    let mut s = base(pid, if pid == 0x03C6 { "HyperX Cloud Stinger 3 Wireless" } else { "HyperX Cloud III S Wireless" });
     s.connected = r[6] == 2;
     if s.connected {
         if let Some(r) = q(0x06).filter(|r| r[6] <= 100) {
@@ -221,22 +267,89 @@ type Poll = fn(&HidDevice, u16) -> Option<Status>;
 type Accept = fn(&DeviceInfo) -> bool;
 
 const MODELS: &[(u16, &[u16], Accept, Poll, bool)] = &[
-    (0x03F0, &[0x05B7, 0x0C9D], |c| c.output_len() == 62 && c.input_len() == 62, cloud3, false),
-    (0x03F0, &[0x069F, 0x0995], |c| c.usage_page() >= 0xFF00 && c.output_len() >= 62 && c.input_len() >= 62, cloud3, false),
-    (0x03F0, &[0x06BE, 0x02CC], |c| c.output_len() == 64 && c.input_len() == 64, cloud3s, false),
-    (0x03F0, &[0x0696, 0x018B, 0x0D93, 0x0C8C], |c| c.usage_page() == 0xFF90 && c.usage() == 0x0303, cloud2, false), // 0C8C: Cloud Flight for PS
+    (0x03F0, &[0x0FCC, 0x05B7, 0x0C9D], |c| c.output_len() == 62 && c.input_len() == 62, cloud3, false),
+    (0x03F0, &[0x069F, 0x0995, 0x0795], |c| c.usage_page() >= 0xFF00 && c.output_len() >= 62 && c.input_len() >= 62, cloud3, false),
+    (0x03F0, &[0x06BE, 0x02CC, 0x03C6], |c| c.output_len() == 64 && c.input_len() == 64, cloud3s, false),
+    (0x03F0, &[0x0696, 0x018B, 0x0C8C], |c| c.usage_page() == 0xFF90 && c.usage() == 0x0303, cloud2, false), // 0C8C: Cloud Flight for PS
     (0x0951, &[0x1718], |c| c.output_len() == 62, cloud2_kingston, false),
     (0x0951, &[0x16EA, 0x16EB], |c| c.usage_page() == 0xFF13 && c.usage() == 1 && c.input_len() == 62 && c.output_len() == 62, cloud2_kingston, false), // Cloud Flight S
     (0x03F0, &[0x098D], |c| c.usage_page() >= 0xFF00 && c.output_len() >= 3, cloud_alpha, false),
     (0x03F0, &[0x08BE], |c| c.usage_page() == 0xFF13 && c.usage() == 0xFF00, cloud_alpha2, false),
-    (0x03F0, &[0x0AB5, 0x0D97, 0x0F98, 0x0DA0], |c| c.usage_page() >= 0xFF00 && c.output_len() >= 2 && c.input_len() >= 8, haste_wireless, false),
+    (0x03F0, &[0x028E, 0x048E], |c| c.usage_page() == 0xFF00 && c.usage() == 1 && c.input_len() >= 65 && c.output_len() >= 65, haste_original, false),
+    // Cabo (0D97) antes do dongle: com os dois, o cabo vale.
+    (0x03F0, &[0x0AB5, HASTE2_CABLE, HASTE2_DONGLE, 0x0DA0, 0x06BF], |c| c.usage_page() >= 0xFF00 && c.output_len() >= 2 && c.input_len() >= 8, haste_wireless, false),
+    (0x0951, &[0x16E1], |c| c.usage_page() == 0xFF00 && c.output_len() >= 2 && c.input_len() >= 6, pulsefire_dart, false),
     (0x0951, &[0x16C4, 0x1723, 0x1749], |c| c.usage_page() >= 0xFF00 && c.output_len() >= 3, cloud_flight, false),
     (0x03F0, &[0x0E90], |c| c.usage_page() >= 0xFF00 && c.output_len() >= 3, cloud_flight, false),
-    (0x03F0, &[0x0A93, 0x0A8E], |c| c.usage_page() == 0xFF00 && c.usage() == 0x0001 && c.feature_len() >= 32, stinger_core, true),
+    (0x03F0, &[0x0A93, 0x0A8E, 0x0B93], |c| c.usage_page() == 0xFF00 && c.usage() == 0x0001 && c.feature_len() >= 32, stinger_core, true),
     (0x0951, &[0x170B, 0x1713, 0x173F], |c| c.usage_page() == 0xFF00 && c.usage() == 0x0001 && c.feature_len() >= 32, stinger_core, true),
 ];
 
+/// Cloud Stinger 2 Wireless (03F0:0D93): 06 FF BB <cmd> em FF90:0303; 01 -> [4] 1 = ligado,
+/// 02 -> [7] %, 03 -> [4] 1 carregando / 2 cheio. O link primeiro, para nada ir ao headset desligado.
+/// Com o mesmo ritmo do Barracuda X: relatos de headset mudo com consultas seguidas. (esdedev/nogenuity)
+fn query_stinger2(d: &HidDevice) -> Option<Status> {
+    let q = |cmd: u8| query(d, &[0x06, 0xFF, 0xBB, cmd], 1000, |r| r.len() >= 8 && r[0] == 0x06 && r[1] == 0xFF && r[2] == 0xBB && r[3] == cmd);
+    let r = q(0x01)?;
+    let mut s = base(0x0D93, "HyperX Cloud Stinger 2 Wireless");
+    s.connected = r[4] == 0x01;
+    if !s.connected {
+        return Some(s);
+    }
+    if let Some(r) = q(0x02).filter(|r| r[7] <= 100) {
+        s.percent = r[7] as i32;
+        s.charging = q(0x03).is_some_and(|r| matches!(r[4], 1 | 2));
+    }
+    Some(s)
+}
+
+type Stinger2 = (bool, Option<std::collections::HashMap<std::ffi::CString, (super::razer_headset::Gate, Option<Status>)>>);
+static STINGER2: std::sync::Mutex<Stinger2> = std::sync::Mutex::new((false, None));
+
+fn poll_stinger2(ctx: &mut Ctx) {
+    use std::time::Instant;
+    let (vid, pid) = (0x03F0, 0x0D93);
+    let mut g = STINGER2.lock().unwrap();
+    let app_running = g.0;
+    g.0 = true;
+    let rxs = g.1.get_or_insert_with(Default::default);
+    if ctx.is_claimed(vid, pid) || ctx.find(vid, pid, |_| true).is_empty() {
+        rxs.clear();
+        return;
+    }
+    ctx.claim(vid, pid); // o leitor generico nao mexe nele
+    let colls = ctx.find(vid, pid, |c| c.usage_page() == 0xFF90 && c.usage() == 0x0303);
+    rxs.retain(|k, _| colls.iter().any(|c| c.path() == k.as_c_str()));
+    let Some(c) = colls.first() else { return };
+    let (gate, last) = rxs.entry(c.path().to_owned()).or_default();
+    let now = Instant::now();
+    gate.seen(now, app_running);
+    if !gate.may_query(now) {
+        if let Some(mut s) = last.clone() {
+            s.asleep |= gate.backing_off(now);
+            ctx.add(s, vid, pid);
+        }
+        return;
+    }
+    gate.begin(now);
+    match ctx.open(c).and_then(|d| query_stinger2(&d)) {
+        Some(s) => {
+            gate.succeeded();
+            *last = Some(s.clone());
+            ctx.add(s, vid, pid);
+        }
+        None => {
+            gate.failed(now);
+            if let Some(mut s) = last.clone() {
+                s.asleep = true;
+                ctx.add(s, vid, pid);
+            }
+        }
+    }
+}
+
 pub fn poll(ctx: &mut Ctx) {
+    poll_stinger2(ctx);
     for &(vid, pids, accept, poll, feature) in MODELS {
         for &pid in pids {
             if ctx.is_claimed(vid, pid) {
@@ -246,6 +359,9 @@ pub fn poll(ctx: &mut Ctx) {
                 let dev = if feature { ctx.open(&c).or_else(|| ctx.open_feature_only(&c)) } else { ctx.open(&c) };
                 if let Some(s) = dev.and_then(|d| poll(&d, pid)) {
                     ctx.add(s, vid, pid);
+                    if vid == 0x03F0 && pid == HASTE2_CABLE {
+                        ctx.claim(0x03F0, HASTE2_DONGLE); // o dongle so listaria o mesmo mouse de novo
+                    }
                     break;
                 }
             }
