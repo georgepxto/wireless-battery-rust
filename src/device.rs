@@ -1,6 +1,7 @@
 //! Source-independent device model, and the tracker that merges scans over time.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 /// Also the display order on the taskbar.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -98,16 +99,53 @@ pub struct Reading {
 #[derive(Default)]
 pub struct Tracker {
     known: Vec<Reading>,
+    /// Ultima porcentagem lida sem carregador, por nome (o nome, nao a chave: um aparelho que passa
+    /// do receptor para o cabo muda de chave), e quando.
+    idle_pct: HashMap<String, (u8, Instant)>,
+    /// Leituras seguidas em que o aparelho nao apareceu.
+    misses: HashMap<String, u8>,
 }
 
+/// Quanto tempo a leitura de antes do carregador ainda vale.
+const IDLE_PCT_MAX_AGE: Duration = Duration::from_secs(12 * 3600);
+
 impl Tracker {
+    /// Alguns aparelhos recomecam a estimativa quando o cabo entra (um G502 X mostra ~50% e so depois
+    /// chega aos 70 e tantos reais). Bateria nao cai carregando: ate a leitura alcancar, vale a ultima
+    /// porcentagem de antes do carregador. (krisgfx9 ebdccd3)
+    fn smooth_charging(&mut self, name: Option<&str>, percent: u8, charging: bool) -> u8 {
+        let Some(name) = name.filter(|n| !n.is_empty() && !n.to_lowercase().contains("wireless device")) else { return percent };
+        if !charging {
+            self.idle_pct.insert(name.to_string(), (percent, Instant::now()));
+            return percent;
+        }
+        match self.idle_pct.get(name) {
+            Some(&(before, at)) if at.elapsed() <= IDLE_PCT_MAX_AGE => {
+                if percent < before {
+                    before
+                } else {
+                    self.idle_pct.remove(name); // alcancou: volta a valer a leitura do aparelho
+                    percent
+                }
+            }
+            _ => percent,
+        }
+    }
+
     pub fn update(&mut self, observations: Vec<Observation>) -> Vec<Reading> {
         let mut seen = HashSet::new();
         for o in observations {
             seen.insert(o.id.clone());
             let pos = self.known.iter().position(|r| r.id == o.id);
             let status = match (o.state, pos.map(|p| self.known[p].status)) {
-                (State::Battery { percent, charging }, _) => Status::Battery { percent, charging },
+                (State::Battery { percent, charging }, _) => {
+                    let name = o.name.clone().or_else(|| pos.map(|p| self.known[p].name.clone()));
+                    let percent = self.smooth_charging(name.as_deref(), percent, charging);
+                    Status::Battery { percent, charging }
+                }
+                // Carregando sem informar o nivel (AULA no cabo, por exemplo): o nivel fica onde estava
+                // e ganha a marca de carregando. (krisgfx9 96fb0da)
+                (State::ChargingNoLevel, Some(Status::Battery { percent, .. })) => Status::Battery { percent, charging: true },
                 (State::ChargingNoLevel, _) => Status::ChargingNoLevel,
                 // Sem resposta (dormindo, em geral): a bateria nao muda nesse meio tempo,
                 // entao mantem a ultima leitura como esta.
@@ -132,9 +170,16 @@ impl Tracker {
                 }
             }
         }
+        // Uma leitura perdida nao derruba o aparelho: so a segunda seguida. (krisgfx9 9f5344f)
         for r in &mut self.known {
-            if !seen.contains(&r.id) {
-                r.status = Status::NotConnected;
+            if seen.contains(&r.id) {
+                self.misses.remove(&r.id);
+            } else {
+                let n = self.misses.entry(r.id.clone()).or_insert(0);
+                *n = n.saturating_add(1);
+                if *n >= 2 {
+                    r.status = Status::NotConnected;
+                }
             }
         }
         self.known.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
@@ -171,6 +216,7 @@ mod tests {
     fn vanished_device_is_not_connected() {
         let mut t = Tracker::default();
         t.update(vec![obs(State::Battery { percent: 80, charging: false })]);
+        assert_eq!(t.update(vec![])[0].status, Status::Battery { percent: 80, charging: false });
         assert_eq!(t.update(vec![])[0].status, Status::NotConnected);
     }
 
@@ -180,5 +226,19 @@ mod tests {
         let mut o = obs(State::Unreachable);
         o.name = None;
         assert!(t.update(vec![o]).is_empty());
+    }
+
+    #[test]
+    fn charging_keeps_the_level_from_before_the_cable() {
+        let mut t = Tracker::default();
+        t.update(vec![obs(State::Battery { percent: 72, charging: false })]);
+        // O aparelho recomeca a estimativa ao carregar: vale a leitura de antes.
+        let r = t.update(vec![obs(State::Battery { percent: 50, charging: true })]);
+        assert_eq!(r[0].status, Status::Battery { percent: 72, charging: true });
+        let r = t.update(vec![obs(State::Battery { percent: 75, charging: true })]);
+        assert_eq!(r[0].status, Status::Battery { percent: 75, charging: true });
+        // Sem nivel no cabo: o ultimo nivel com a marca de carregando.
+        let r = t.update(vec![obs(State::ChargingNoLevel)]);
+        assert_eq!(r[0].status, Status::Battery { percent: 75, charging: true });
     }
 }

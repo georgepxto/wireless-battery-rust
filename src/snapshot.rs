@@ -45,6 +45,25 @@ pub fn run(dir: &Path) {
             Err(e) => println!("{}: {e}", path.display()),
         }
     }
+
+    // Cartao de historico (clique esquerdo), com um dia de mentira.
+    let now = crate::history::now();
+    let history = crate::widget::demo_history(&all, now);
+    for (name, light) in [("card-dark", false), ("card-light", true)] {
+        let entries = crate::widget::card_entries(&all, Some(&history), light);
+        let mut out = None;
+        unsafe {
+            crate::card::render(&entries, DPI, light, now, |_, w, h, px| {
+                out = Some((w, h, px.iter().map(|p| p | 0xFF00_0000).collect::<Vec<_>>()));
+            });
+        }
+        let Some((w, h, px)) = out else { continue };
+        let path = dir.join(format!("{name}.png"));
+        match std::fs::write(&path, png(w as u32, h as u32, &px)) {
+            Ok(()) => println!("{}", path.display()),
+            Err(e) => println!("{}: {e}", path.display()),
+        }
+    }
 }
 
 /// PNG RGBA sem compressao (blocos "stored" do deflate). As imagens sao pequenas e sao

@@ -19,6 +19,7 @@ const LEN_LONG: usize = 20;
 /// Our software id, so we can tell our replies apart from G HUB's.
 const SW_ID: u8 = 0x0B;
 const TIMEOUT: Duration = Duration::from_millis(600);
+const RECEIVER_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// HID++ 1.0 error: no device paired at this receiver index.
 pub const ERR_UNKNOWN_DEVICE: u8 = 0x08;
@@ -159,7 +160,10 @@ impl Hidpp for Link {
         }
         self.long.write(&tx)?;
 
-        let deadline = Instant::now() + TIMEOUT;
+        // Aparelhos Logi Bolt (BLE) parados podem levar 600-800 ms para acordar; vagas vazias do
+        // receptor respondem com erro em ~20 ms, entao a espera maior so pesa em quem esta acordando.
+        // (krisgfx9 72d7f31)
+        let deadline = Instant::now() + if index == 0xFF { TIMEOUT } else { RECEIVER_TIMEOUT };
         loop {
             if let Some(short) = &self.short {
                 loop {

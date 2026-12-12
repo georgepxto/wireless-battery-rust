@@ -11,9 +11,11 @@
 
 mod bluetooth;
 mod brands;
+mod card;
 mod device;
 mod drivers;
 mod headsetcontrol;
+mod history;
 mod hid;
 mod json;
 mod logitech;

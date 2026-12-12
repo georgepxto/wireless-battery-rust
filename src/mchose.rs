@@ -107,8 +107,10 @@ fn read(api: &HidApi, vid: u16, pid: u16, wired: bool) -> State {
             // Estado ainda indefinido: no cabo, o headset esta carregando.
             _ => State::Battery { percent, charging: wired },
         },
-        // Sem resposta valida: dongle conectado com o headset desligado ou no cabo.
-        _ => State::Off,
+        // Dongle presente sem resposta valida (o dongle as vezes deixa um pedido sem resposta, e com o
+        // headset desligado manda 55 0A): mantem o ultimo nivel em vez de sumir da lista.
+        // (krisgfx9 2dfd7dc)
+        _ => State::Unreachable,
     }
 }
 
@@ -122,6 +124,11 @@ fn open(api: &HidApi, vid: u16, pid: u16, usage_page: u16) -> Option<HidDevice> 
 /// Envia o pedido de bateria e espera a resposta. A primeira resposta costuma vir com o
 /// estado 0 (indefinido); continua lendo ate chegar um estado conhecido ou acabar o tempo.
 fn query(notify: &HidDevice, command: Option<&HidDevice>) -> Option<(u8, u8)> {
+    // Um pedido sem resposta e reenviado uma vez antes de desistir.
+    query_once(notify, command).or_else(|| query_once(notify, command))
+}
+
+fn query_once(notify: &HidDevice, command: Option<&HidDevice>) -> Option<(u8, u8)> {
     let mut tx = [0u8; 64];
     tx[0] = REPORT_ID;
     tx[1] = MARKER;
@@ -140,6 +147,10 @@ fn query(notify: &HidDevice, command: Option<&HidDevice>) -> Option<(u8, u8)> {
             let Ok(n) = dev.read_timeout(&mut rx, 10) else { continue };
             if n > 0 && crate::verbose() {
                 println!("[mchose] resposta {name}: {:02X?}", &rx[..n.min(16)]);
+            }
+            // 55 0A: headset desligado.
+            if n >= 2 && rx[0] == REPORT_ID && rx[1] == 0x0A {
+                return Some((0, SLEEPING));
             }
             if let Some(r) = parse(&rx[..n]) {
                 if matches!(r.1, DISCHARGING | CHARGING | FULL | SLEEPING) {

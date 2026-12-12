@@ -9,7 +9,8 @@
 use crate::device::{Kind, Reading, Status};
 use crate::scan::Scanner;
 use crate::settings::{self, Display};
-use crate::{init_com, notify, render, update, wide};
+use crate::history::History;
+use crate::{card, init_com, notify, render, update, wide};
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -30,6 +31,7 @@ const WM_APP_UPDATE: u32 = WM_APP + 1;
 const WM_APP_MENU: u32 = WM_APP + 2;
 /// A atualizacao foi instalada e o novo executavel ja abriu: fecha este.
 const WM_APP_QUIT: u32 = WM_APP + 3;
+const WM_APP_CARD: u32 = WM_APP + 4;
 const TIMER_PLACE: usize = 1;
 /// WM_POWERBROADCAST: voltou da suspensao/hibernacao.
 const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
@@ -41,6 +43,9 @@ const CMD_ALERTS: usize = 4;
 const CMD_SHOW_ALL: usize = 5;
 const CMD_UPDATE: usize = 6;
 const CMD_BRANDS: usize = 7;
+const CMD_IDLE_PAUSE: usize = 8;
+const CMD_CHARGE_ALERT: usize = 9;
+const CMD_CLEAR_HISTORY: usize = 10;
 /// Marcar/desmarcar dispositivo no modo "todos".
 const CMD_TOGGLE_BASE: usize = 100;
 /// "Somente este dispositivo".
@@ -54,6 +59,8 @@ const PAUSED_CHECK: Duration = Duration::from_secs(10);
 
 static READINGS: Mutex<Option<Vec<Reading>>> = Mutex::new(None);
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
+/// Historico de 24 h: a thread de leitura grava, a interface le para o cartao e a dica.
+static HISTORY: Mutex<Option<History>> = Mutex::new(None);
 /// `--demo`: leituras falsas cobrindo todos os estados visuais.
 pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -165,13 +172,44 @@ pub(crate) fn demo_readings() -> Vec<Reading> {
     ]
 }
 
+/// Historico de mentira para o --demo e as imagens: um dia de uso de cada aparelho.
+pub(crate) fn demo_history(readings: &[Reading], now: u64) -> History {
+    let mut h = History::default();
+    let start = now - crate::history::WINDOW + 600;
+    for r in readings {
+        let Status::Battery { percent: end, charging: end_charging } = r.status else { continue };
+        let seed = r.name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
+        // Descarrega ate o meio do dia, carrega um pouco e volta a descarregar ate o valor de agora.
+        let low = 15 + (seed % 20) as i32;
+        let mut t = start;
+        while t <= now {
+            let f = (t - start) as f64 / (now - start) as f64;
+            let (p, ch) = if f < 0.45 {
+                (95.0 - (95.0 - low as f64) * f / 0.45, false)
+            } else if f < 0.6 {
+                (low as f64 + (100.0 - low as f64) * (f - 0.45) / 0.15, true)
+            } else {
+                let tail = (f - 0.6) / 0.4;
+                (100.0 - (100.0 - f64::from(end)) * tail, end_charging && tail > 0.9)
+            };
+            let status = Status::Battery { percent: p.round().clamp(0.0, 100.0) as u8, charging: ch };
+            h.record(t, &[Reading { status, ..r.clone() }]);
+            t += 600;
+        }
+    }
+    h
+}
+
 fn worker(controller: usize, rx: Receiver<()>) {
     if DEMO.load(std::sync::atomic::Ordering::Relaxed) {
-        *READINGS.lock().unwrap() = Some(demo_readings());
+        let readings = demo_readings();
+        *HISTORY.lock().unwrap() = Some(demo_history(&readings, crate::history::now()));
+        *READINGS.lock().unwrap() = Some(readings);
         unsafe { PostMessageW(controller as HWND, WM_APP_UPDATE, 0, 0) };
         return;
     }
     init_com();
+    *HISTORY.lock().unwrap() = Some(History::load());
     let mut scanner = Scanner::new();
     let mut alerts = notify::LowBatteryAlerts::default();
     // Windows.Gaming.Input so preenche a lista de controles depois do primeiro uso:
@@ -180,14 +218,19 @@ fn worker(controller: usize, rx: Receiver<()>) {
     let mut forced = true;
     let mut was_paused = false;
     loop {
-        let paused = fullscreen_app();
+        let paused = fullscreen_app() || (settings::idle_pause_enabled() && user_idle());
         if paused {
-            // Nada de HID nem Bluetooth enquanto o jogo roda; a barra fica escondida mesmo.
+            // Nada de HID nem Bluetooth enquanto o jogo roda (a barra fica escondida mesmo) ou, se a
+            // opcao estiver ligada, enquanto ninguem usa o PC: os aparelhos podem dormir em paz.
             wait = PAUSED_CHECK;
         } else {
             // Saiu do jogo: le na hora, incluindo o Bluetooth.
             let readings = scanner.scan(forced || was_paused);
             alerts.check(&readings);
+            if let Some(h) = HISTORY.lock().unwrap().as_mut() {
+                h.record(crate::history::now(), &readings);
+                h.save();
+            }
             *READINGS.lock().unwrap() = Some(readings);
             unsafe { PostMessageW(controller as HWND, WM_APP_UPDATE, 0, 0) };
             trim_working_set();
@@ -218,6 +261,17 @@ fn worker(controller: usize, rx: Receiver<()>) {
 /// (renanleonel/windows-taskbar-battery, MIT)
 fn trim_working_set() {
     unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+/// Sem teclado nem mouse ha 5 minutos. (krisgfx9 b51e97c, opcional como la)
+fn user_idle() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut info) } == 0 {
+        return false;
+    }
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+    now.wrapping_sub(info.dwTime) >= 5 * 60 * 1000
 }
 
 /// Jogo em tela cheia (exclusiva ou sem bordas), apresentacao ou outro app em tela cheia.
@@ -334,7 +388,19 @@ unsafe fn redraw() {
     let layout = taskbar_layout(tray);
     let dpi = GetDpiForWindow(tray).max(96);
     let shown = shown(readings());
-    set_tooltip_text(&shown.iter().map(|r| format!("{}: {}", r.name, r.status)).collect::<Vec<_>>());
+    let estimates: Vec<_> = {
+        let h = HISTORY.lock().unwrap();
+        shown.iter().map(|r| h.as_ref().and_then(|h| h.estimate(&r.id))).collect()
+    };
+    let lines: Vec<_> = shown
+        .iter()
+        .zip(&estimates)
+        .map(|(r, e)| match e {
+            Some(e) => format!("{}: {} · {}", r.name, r.status, e.label()),
+            None => format!("{}: {}", r.name, r.status),
+        })
+        .collect();
+    set_tooltip_text(&lines);
     let brands = settings::brand_colors_enabled();
     let items: Vec<_> = shown.iter().map(|r| (r.kind, r.status, accent(r, brands, light))).collect();
     let size = if items.is_empty() { (0, 0) } else { render::draw(widget, &items, dpi, layout, light) };
@@ -455,8 +521,11 @@ unsafe fn show_menu(hwnd: HWND) {
 
     add(menu, MF_STRING, CMD_REFRESH, "Atualizar agora");
     add(menu, MF_STRING | checked(settings::alerts_enabled()), CMD_ALERTS, "Avisos de bateria baixa");
+    add(menu, MF_STRING | checked(settings::charge_alert_enabled()), CMD_CHARGE_ALERT, "Avisar em 80% carregando");
     add(menu, MF_STRING | checked(settings::brand_colors_enabled()), CMD_BRANDS, "Cores das marcas");
+    add(menu, MF_STRING | checked(settings::idle_pause_enabled()), CMD_IDLE_PAUSE, "Pausar com o PC ocioso");
     add(menu, MF_STRING | checked(settings::autostart_enabled()), CMD_AUTOSTART, "Iniciar com o Windows");
+    add(menu, MF_STRING, CMD_CLEAR_HISTORY, "Limpar histórico de bateria");
     let busy = UPDATING.load(std::sync::atomic::Ordering::Relaxed);
     add(menu, MF_STRING | if busy { MF_GRAYED } else { 0 }, CMD_UPDATE, &format!("Procurar atualizações (v{})", update::CURRENT));
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -475,6 +544,21 @@ unsafe fn show_menu(hwnd: HWND) {
         CMD_REFRESH => wake(),
         CMD_AUTOSTART => settings::set_autostart(!settings::autostart_enabled()),
         CMD_ALERTS => settings::set_alerts(!settings::alerts_enabled()),
+        CMD_CHARGE_ALERT => settings::set_charge_alert(!settings::charge_alert_enabled()),
+        CMD_CLEAR_HISTORY => {
+            let ask = "Apagar o histórico de bateria de todos os dispositivos?";
+            if message(ask, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                if let Some(h) = HISTORY.lock().unwrap().as_mut() {
+                    h.clear();
+                    h.save();
+                }
+                redraw();
+            }
+        }
+        CMD_IDLE_PAUSE => {
+            settings::set_idle_pause(!settings::idle_pause_enabled());
+            wake();
+        }
         CMD_BRANDS => {
             settings::set_brand_colors(!settings::brand_colors_enabled());
             redraw();
@@ -509,7 +593,38 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 }
 
+/// Entradas do cartao: o que esta na barra, com historico e estimativa.
+pub(crate) fn card_entries(shown: &[Reading], history: Option<&History>, light: bool) -> Vec<card::Entry> {
+    let brands = settings::brand_colors_enabled();
+    shown
+        .iter()
+        .filter(|r| r.status != Status::NotConnected)
+        .map(|r| card::Entry {
+            name: r.name.clone(),
+            status: r.status,
+            accent: accent(r, brands, light),
+            samples: history.map(|h| h.samples(&r.id)).unwrap_or_default(),
+            estimate: history.and_then(|h| h.estimate(&r.id)),
+        })
+        .collect()
+}
+
+unsafe fn show_card() {
+    let (widget, light) = with(|a| (a.widget, a.light));
+    if widget.is_null() || IsWindow(widget) == 0 {
+        return;
+    }
+    let entries = {
+        let h = HISTORY.lock().unwrap();
+        card_entries(&shown(readings()), h.as_ref(), light)
+    };
+    let mut rect: RECT = zeroed();
+    GetWindowRect(widget, &mut rect);
+    card::toggle(rect, &entries, GetDpiForWindow(widget).max(96), light);
+}
+
 unsafe fn quit(controller: HWND) {
+    card::close();
     let widget = with(|a| a.widget);
     if !widget.is_null() {
         DestroyWindow(widget);
@@ -577,7 +692,11 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             return 1;
         }
-        WM_APP_MENU => show_menu(hwnd),
+        WM_APP_MENU => {
+            card::close();
+            show_menu(hwnd);
+        }
+        WM_APP_CARD => show_card(),
         WM_APP_QUIT => quit(hwnd),
         WM_DESTROY => PostQuitMessage(0),
         m if m == taskbar_created && m != 0 => {
@@ -592,10 +711,10 @@ unsafe extern "system" fn controller_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 
 unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        // Clique esquerdo ou direito abre o menu.
+        // Clique esquerdo abre o cartao com o historico; o direito, o menu.
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let controller = with(|a| a.controller);
-            PostMessageW(controller, WM_APP_MENU, 0, 0);
+            PostMessageW(controller, if msg == WM_LBUTTONUP { WM_APP_CARD } else { WM_APP_MENU }, 0, 0);
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,

@@ -85,6 +85,24 @@ pub fn set_brand_colors(on: bool) {
     write_dword(APP_KEY, "BrandColors", u32::from(on));
 }
 
+/// Avisar quando um aparelho carregando chega a 80%. Desligado por padrao.
+pub fn charge_alert_enabled() -> bool {
+    read_dword(APP_KEY, "ChargeAlert") == Some(1)
+}
+
+pub fn set_charge_alert(on: bool) {
+    write_dword(APP_KEY, "ChargeAlert", u32::from(on));
+}
+
+/// Nao consultar os aparelhos com o PC ocioso (sem teclado/mouse ha 5 min). Desligado por padrao.
+pub fn idle_pause_enabled() -> bool {
+    read_dword(APP_KEY, "IdlePause") == Some(1)
+}
+
+pub fn set_idle_pause(on: bool) {
+    write_dword(APP_KEY, "IdlePause", u32::from(on));
+}
+
 /// Registra o AppUserModelID para o Windows aceitar as notificacoes (toasts).
 pub fn register_app_id() {
     let key = format!(r"Software\Classes\AppUserModelId\{}", crate::notify::APP_ID);
